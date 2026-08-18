@@ -1,0 +1,532 @@
+import React, { useState, useEffect, useCallback } from "react";
+import {
+  Transaction,
+  UserProfile,
+  SavingsGoal,
+  Subscription,
+  AIInsight,
+} from "./types";
+import {
+  loadTransactions,
+  saveTransactions,
+  loadUserProfile,
+  saveUserProfile,
+  loadSavingsGoals,
+  saveSavingsGoals,
+  loadSubscriptions,
+  saveSubscriptions,
+  loadStealthMode,
+  saveStealthMode,
+  wipeAllData,
+} from "./lib/storage";
+import { checkDailyTransactionsReminder } from "./lib/notifications";
+import { PinLockScreen } from "./components/security/PinLockScreen";
+import { OnboardingFlow } from "./components/onboarding/OnboardingFlow";
+import { Navbar } from "./components/layout/Navbar";
+import { Sidebar } from "./components/layout/Sidebar";
+import { BottomTabBar } from "./components/layout/BottomTabBar";
+import { AddTransactionModal } from "./components/add/AddTransactionModal";
+import { DashboardView } from "./components/dashboard/DashboardView";
+import { TransactionsView } from "./components/transactions/TransactionsView";
+import { BudgetsView } from "./components/budgets/BudgetsView";
+import { AdvisorView } from "./components/advisor/AdvisorView";
+import { SubscriptionView } from "./components/subscription/SubscriptionView";
+import { SettingsView } from "./components/settings/SettingsView";
+import { SupportView } from "./components/support/SupportView";
+import { AdminView } from "./components/admin/AdminView";
+import { AnimatePresence, motion } from "motion/react";
+
+export function App() {
+  // 1. Core State
+  const [profile, setProfile] = useState<UserProfile>(loadUserProfile());
+  const [transactions, setTransactions] = useState<Transaction[]>(loadTransactions());
+  const [goals, setGoals] = useState<SavingsGoal[]>(loadSavingsGoals());
+  const [subscriptions, setSubscriptions] = useState<Subscription[]>(loadSubscriptions());
+  const [stealth, setStealth] = useState<boolean>(loadStealthMode());
+
+  // 2. Navigation & UI State
+  const [activeTab, setActiveTab] = useState<string>("dashboard");
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [advisorInitialPrompt, setAdvisorInitialPrompt] = useState<string>("");
+  const [isLocked, setIsLocked] = useState<boolean>(() => {
+    const p = loadUserProfile();
+    return Boolean(p?.hasCompletedOnboarding && p?.pinHash);
+  });
+
+  // 3. AI Insights State
+  const [insights, setInsights] = useState<AIInsight[]>([
+    {
+      id: "ins-1",
+      title: "Оптимизация расходов на рестораны",
+      description: "Ваши траты на кофе и доставку еды выросли на 18% по сравнению с прошлой неделей.",
+      type: "opportunity",
+      actionPrompt: "Как снизить траты на доставку еды на 20%?",
+      impactAmount: 6400,
+      tag: "Оптимизация",
+    },
+    {
+      id: "ins-2",
+      title: "Лимит по категории «Подписки»",
+      description: "Найдено 4 активных подписки на сумму 2 780 ₽/мес. Рекомендуем провести аудит.",
+      type: "warning",
+      actionPrompt: "Показать неиспользуемые подписки",
+      impactAmount: 2780,
+      tag: "Подписки",
+    },
+    {
+      id: "ins-3",
+      title: "Цель «Подушка безопасности»",
+      description: "При текущем темпе сбережений вы достигнете цели на 2 месяца раньше срока!",
+      type: "tip",
+      actionPrompt: "Рассчитать дату закрытия цели",
+      impactAmount: 15000,
+      tag: "Сбережения",
+    },
+  ]);
+  const [isInsightsLoading, setIsInsightsLoading] = useState(false);
+
+  // Sync theme with <html> class
+  useEffect(() => {
+    const currentTheme = profile?.theme || "dark";
+    if (typeof document !== "undefined") {
+      const root = document.documentElement;
+      if (currentTheme === "light") {
+        root.classList.remove("dark");
+        root.classList.add("light");
+        root.setAttribute("data-theme", "light");
+      } else {
+        root.classList.remove("light");
+        root.classList.add("dark");
+        root.setAttribute("data-theme", "dark");
+      }
+    }
+  }, [profile?.theme]);
+
+  // Check daily transaction notifications
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      checkDailyTransactionsReminder(transactions);
+    }, 3000);
+    return () => clearTimeout(timer);
+  }, [transactions]);
+
+  // Theme toggle handler
+  const handleToggleTheme = () => {
+    const nextTheme = profile?.theme === "light" ? "dark" : "light";
+    handleUpdateProfile({ theme: nextTheme });
+  };
+
+  // Auto-lock timer logic
+  useEffect(() => {
+    const lockMins = profile?.autoLockMinutes;
+    if (!lockMins || lockMins <= 0 || isLocked) return;
+
+    let timeoutId: NodeJS.Timeout;
+    const resetTimer = () => {
+      clearTimeout(timeoutId);
+      timeoutId = setTimeout(() => {
+        setIsLocked(true);
+      }, lockMins * 60 * 1000);
+    };
+
+    window.addEventListener("mousemove", resetTimer);
+    window.addEventListener("keydown", resetTimer);
+    window.addEventListener("touchstart", resetTimer);
+    resetTimer();
+
+    return () => {
+      clearTimeout(timeoutId);
+      window.removeEventListener("mousemove", resetTimer);
+      window.removeEventListener("keydown", resetTimer);
+      window.removeEventListener("touchstart", resetTimer);
+    };
+  }, [profile?.autoLockMinutes, isLocked]);
+
+  // Fetch AI Insights from server
+  const fetchInsights = useCallback(async () => {
+    setIsInsightsLoading(true);
+    try {
+      const res = await fetch("/api/ai/insights", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          transactions,
+          currency: profile?.currency || "RUB",
+        }),
+      });
+      const data = await res.json();
+      if (data.insights && Array.isArray(data.insights)) {
+        setInsights(data.insights);
+      }
+    } catch (e) {
+      console.error("Failed to load AI insights:", e);
+    } finally {
+      setIsInsightsLoading(false);
+    }
+  }, [transactions, profile?.currency]);
+
+  // Persistence handlers
+  const handleAddTransaction = (newTxData: Omit<Transaction, "id">) => {
+    const newTx: Transaction = {
+      ...newTxData,
+      id: `tx-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+    };
+    const updated = [newTx, ...transactions];
+    setTransactions(updated);
+    saveTransactions(updated);
+  };
+
+  const handleUpdateTransaction = (updatedTx: Transaction) => {
+    const updated = transactions.map((t) => (t.id === updatedTx.id ? updatedTx : t));
+    setTransactions(updated);
+    saveTransactions(updated);
+  };
+
+  const handleDeleteTransaction = (id: string) => {
+    const updated = transactions.filter((t) => t.id !== id);
+    setTransactions(updated);
+    saveTransactions(updated);
+  };
+
+  const handleUpdateProfile = (updates: Partial<UserProfile>) => {
+    const updated = { ...profile, ...updates };
+    setProfile(updated);
+    saveUserProfile(updated);
+  };
+
+  const handleUpdateGoals = (newGoals: SavingsGoal[]) => {
+    setGoals(newGoals);
+    saveSavingsGoals(newGoals);
+  };
+
+  const handleUpdateSubscriptions = (newSubs: Subscription[]) => {
+    setSubscriptions(newSubs);
+    saveSubscriptions(newSubs);
+  };
+
+  const handleToggleStealth = () => {
+    const next = !stealth;
+    setStealth(next);
+    saveStealthMode(next);
+  };
+
+  const handleWipeData = () => {
+    wipeAllData();
+    setTransactions([]);
+    setGoals([]);
+    setSubscriptions([]);
+    const resetProf: UserProfile = {
+      ...loadUserProfile(),
+      name: "Пользователь",
+      email: "user@finflow.ai",
+      currency: "RUB",
+      pinHash: "1234",
+      biometricsEnabled: true,
+      hasCompletedOnboarding: false,
+      isPro: false,
+      autoLockMinutes: 2,
+      theme: "dark",
+    };
+    setProfile(resetProf);
+    saveUserProfile(resetProf);
+    setIsLocked(false);
+    setActiveTab("dashboard");
+  };
+
+  const handleRestoreData = (jsonStr: string) => {
+    try {
+      const data = JSON.parse(jsonStr);
+      if (data.transactions) {
+        setTransactions(data.transactions);
+        saveTransactions(data.transactions);
+      }
+      if (data.profile) {
+        setProfile(data.profile);
+        saveUserProfile(data.profile);
+      }
+      if (data.goals) {
+        setGoals(data.goals);
+        saveSavingsGoals(data.goals);
+      }
+      if (data.subscriptions) {
+        setSubscriptions(data.subscriptions);
+        saveSubscriptions(data.subscriptions);
+      }
+      alert("Данные успешно восстановлены!");
+    } catch (e) {
+      alert("Ошибка при чтении JSON файла");
+    }
+  };
+
+  const handleOnboardingComplete = (
+    profileUpdates: Partial<UserProfile>,
+    initialGoal?: SavingsGoal,
+    initialBalance?: number
+  ) => {
+    const updated = { ...profile, ...profileUpdates, hasCompletedOnboarding: true };
+    setProfile(updated);
+    saveUserProfile(updated);
+    if (initialGoal) {
+      const updatedGoals = [initialGoal, ...goals];
+      setGoals(updatedGoals);
+      saveSavingsGoals(updatedGoals);
+    }
+    if (initialBalance && initialBalance > 0) {
+      const initTx: Transaction = {
+        id: "tx-init-" + Date.now(),
+        type: "income",
+        amount: initialBalance,
+        category: "Зарплата и доходы",
+        description: "Стартовый капитал на счетах",
+        date: new Date().toISOString().split("T")[0],
+        time: new Date().toTimeString().slice(0, 5),
+        tags: ["стартовый баланс"],
+        source: "manual",
+      };
+      const updatedTxs = [initTx, ...transactions];
+      setTransactions(updatedTxs);
+      saveTransactions(updatedTxs);
+    }
+    setIsLocked(false);
+  };
+
+  // Financial summary context for AI components
+  const financialContext = {
+    totalIncome: transactions
+      .filter((t) => t.type === "income")
+      .reduce((acc, t) => acc + t.amount, 0),
+    totalExpense: transactions
+      .filter((t) => t.type === "expense")
+      .reduce((acc, t) => acc + t.amount, 0),
+    balance:
+      transactions.filter((t) => t.type === "income").reduce((acc, t) => acc + t.amount, 0) -
+      transactions.filter((t) => t.type === "expense").reduce((acc, t) => acc + t.amount, 0),
+    currency: profile?.currency || "RUB",
+    transactionsCount: transactions.length,
+    goalsCount: goals.length,
+    activeSubscriptionsCount: subscriptions.filter((s) => s.active).length,
+  };
+
+  return (
+    <div className="min-h-screen bg-[var(--app-bg)] text-[var(--app-text)] flex flex-col font-sans selection:bg-[#00F2FE]/30 selection:text-[#00F2FE] transition-colors duration-200">
+      {/* 1. Onboarding Screen (if first time) */}
+      {!profile?.hasCompletedOnboarding && (
+        <OnboardingFlow onComplete={handleOnboardingComplete} />
+      )}
+
+      {/* 2. PIN / Biometrics Lock Screen */}
+      {Boolean(profile?.hasCompletedOnboarding && isLocked) && (
+        <PinLockScreen
+          profile={profile}
+          expectedPin={profile?.pinHash || "1234"}
+          biometricsEnabled={profile?.biometricsEnabled}
+          onUnlock={() => setIsLocked(false)}
+          onQuickDemo={() => setIsLocked(false)}
+        />
+      )}
+
+      {/* 3. Main App Shell */}
+      <div className="flex-1 flex flex-col">
+        {/* Top iOS Glass Navbar */}
+        <Navbar
+          profile={profile}
+          transactions={transactions}
+          subscriptions={subscriptions}
+          goals={goals}
+          currency={profile?.currency || "RUB"}
+          stealth={stealth}
+          onToggleStealth={handleToggleStealth}
+          onToggleTheme={handleToggleTheme}
+          onOpenSettings={() => setActiveTab("settings")}
+          onOpenSubscription={() => setActiveTab("subscription")}
+          onLock={() => setIsLocked(true)}
+        />
+
+        <div className="flex-1 flex max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 gap-8">
+          {/* Desktop Left Glass Sidebar */}
+          <Sidebar
+            activeTab={activeTab as any}
+            onSelectTab={(tab) => setActiveTab(tab)}
+            onOpenAddModal={() => setIsAddModalOpen(true)}
+            onToggleTheme={handleToggleTheme}
+            theme={profile?.theme || "dark"}
+            isPro={Boolean(profile?.isPro)}
+            isAdmin={profile?.email?.toLowerCase() === "atlas.nevar@gmail.com" || localStorage.getItem("finflow_admin_authenticated") === "true"}
+          />
+
+          {/* Center Main Dynamic View Area */}
+          <main className="flex-1 min-w-0">
+            <AnimatePresence mode="wait">
+              {activeTab === "dashboard" && (
+                <motion.div
+                  key="dashboard"
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -10 }}
+                  transition={{ duration: 0.2 }}
+                >
+                  <DashboardView
+                    profile={profile}
+                    transactions={transactions}
+                    goals={goals}
+                    insights={insights}
+                    isInsightsLoading={isInsightsLoading}
+                    onRefreshInsights={fetchInsights}
+                    currency={profile?.currency || "RUB"}
+                    stealth={stealth}
+                    onOpenAddModal={() => setIsAddModalOpen(true)}
+                    onViewAllTransactions={() => setActiveTab("transactions")}
+                    onOpenFullAdvisor={() => setActiveTab("advisor")}
+                    onDeleteTransaction={handleDeleteTransaction}
+                    onInsightAction={(prompt) => {
+                      setAdvisorInitialPrompt(prompt);
+                      setActiveTab("advisor");
+                    }}
+                  />
+                </motion.div>
+              )}
+
+              {activeTab === "transactions" && (
+                <motion.div
+                  key="transactions"
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -10 }}
+                  transition={{ duration: 0.2 }}
+                >
+                  <TransactionsView
+                    transactions={transactions}
+                    currency={profile?.currency || "RUB"}
+                    stealth={stealth}
+                    onDeleteTransaction={handleDeleteTransaction}
+                    onUpdateTransaction={handleUpdateTransaction}
+                    onOpenAddModal={() => setIsAddModalOpen(true)}
+                  />
+                </motion.div>
+              )}
+
+              {activeTab === "budgets" && (
+                <motion.div
+                  key="budgets"
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -10 }}
+                  transition={{ duration: 0.2 }}
+                >
+                  <BudgetsView
+                    transactions={transactions}
+                    goals={goals}
+                    subscriptions={subscriptions}
+                    currency={profile?.currency || "RUB"}
+                    stealth={stealth}
+                    onUpdateGoals={handleUpdateGoals}
+                    onUpdateSubscriptions={handleUpdateSubscriptions}
+                  />
+                </motion.div>
+              )}
+
+              {activeTab === "advisor" && (
+                <motion.div
+                  key="advisor"
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -10 }}
+                  transition={{ duration: 0.2 }}
+                >
+                  <AdvisorView
+                    financialContext={financialContext}
+                    currency={profile?.currency || "RUB"}
+                    initialPrompt={advisorInitialPrompt}
+                    onClearInitialPrompt={() => setAdvisorInitialPrompt("")}
+                  />
+                </motion.div>
+              )}
+
+              {activeTab === "subscription" && (
+                <motion.div
+                  key="subscription"
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -10 }}
+                  transition={{ duration: 0.2 }}
+                >
+                  <SubscriptionView
+                    profile={profile}
+                    currency={profile?.currency || "RUB"}
+                    onUpgradeSuccess={() => handleUpdateProfile({ isPro: true })}
+                  />
+                </motion.div>
+              )}
+
+              {activeTab === "settings" && (
+                <motion.div
+                  key="settings"
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -10 }}
+                  transition={{ duration: 0.2 }}
+                >
+                  <SettingsView
+                    profile={profile}
+                    transactions={transactions}
+                    stealth={stealth}
+                    onToggleStealth={handleToggleStealth}
+                    onUpdateProfile={handleUpdateProfile}
+                    onWipeData={handleWipeData}
+                    onRestoreData={handleRestoreData}
+                    onOpenAdmin={() => setActiveTab("admin")}
+                  />
+                </motion.div>
+              )}
+
+              {activeTab === "support" && (
+                <motion.div
+                  key="support"
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -10 }}
+                  transition={{ duration: 0.2 }}
+                >
+                  <SupportView />
+                </motion.div>
+              )}
+
+              {activeTab === "admin" && (
+                <motion.div
+                  key="admin"
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -10 }}
+                  transition={{ duration: 0.2 }}
+                >
+                  <AdminView
+                    currentUserProfile={profile}
+                    onUpdateCurrentUserProfile={handleUpdateProfile}
+                    currency={profile?.currency || "RUB"}
+                  />
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </main>
+        </div>
+
+        {/* Mobile iOS Floating Bottom Tab Bar */}
+        <BottomTabBar
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          onOpenAddModal={() => setIsAddModalOpen(true)}
+        />
+
+        {/* Add Transaction Modal (Voice + Manual) */}
+        <AddTransactionModal
+          isOpen={isAddModalOpen}
+          onClose={() => setIsAddModalOpen(false)}
+          currency={profile?.currency || "RUB"}
+          onAddTransaction={handleAddTransaction}
+        />
+      </div>
+    </div>
+  );
+}
+
+export default App;

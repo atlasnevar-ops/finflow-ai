@@ -1,0 +1,6 @@
+{
+  "name": "FinFlow AI",
+  "description": "Ultra-Premium iOS Neo-Fintech PWA personal finance manager with voice/text AI parsing, streaming financial advisor, analytics, PIN & biometric security, and budget tracking.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
