@@ -13,6 +13,8 @@ import {
 } from "lucide-react";
 import { formatMoney } from "../../lib/currencies";
 import { loadChatHistory, saveChatHistory, clearChatHistory } from "../../lib/storage";
+import { generateSmartFinancialAdvice } from "../../lib/advisorFallback";
+import { streamGeminiDirect, getClientGeminiAI } from "../../lib/geminiDirect";
 
 interface AdvisorViewProps {
   financialContext: any;
@@ -92,6 +94,24 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
     }
   }, [messages]);
 
+  const streamFallbackResponse = async (assistantMsgId: string, query: string) => {
+    const adviceText = generateSmartFinancialAdvice(query, {
+      ...financialContext,
+      currency,
+    });
+    const words = adviceText.split(" ");
+    let accumulated = "";
+    for (const word of words) {
+      accumulated += (accumulated ? " " : "") + word;
+      setMessages((prev) => {
+        const nextMsgs = prev.map((m) => (m.id === assistantMsgId ? { ...m, content: accumulated } : m));
+        saveChatHistory(nextMsgs);
+        return nextMsgs;
+      });
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  };
+
   const handleSend = async (customPrompt?: string) => {
     const query = customPrompt || input;
     if (!query.trim() || isStreaming) return;
@@ -117,59 +137,85 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
     setIsStreaming(true);
 
     try {
-      const customPrompt = localStorage.getItem("finflow_admin_system_prompt") || undefined;
-      const res = await fetch("/api/ai/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          messages: updated,
-          context: financialContext,
-          customSystemPrompt: customPrompt,
-        }),
-      });
+      const customPromptText = localStorage.getItem("finflow_admin_system_prompt") || undefined;
+      const systemInstruction = customPromptText || `Ты — FinFlow AI, персональный финансовый советник топ-уровня.
+Контекст пользователя:
+- Валюта: ${currency}
+- Баланс: ${financialContext?.balance || 0}
+- Месячный доход: ${financialContext?.totalIncome || 0}
+- Месячный расход: ${financialContext?.totalExpense || 0}
+- Норма сбережений: ${financialContext?.totalIncome > 0 ? Math.round(((financialContext.totalIncome - financialContext.totalExpense) / financialContext.totalIncome) * 100) : 0}%
+Давай конкретные советы с расчетами на русском языке. Используй Markdown.`;
 
-      if (!res.body) throw new Error("No stream");
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
       let streamed = "";
 
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        const chunk = decoder.decode(value, { stream: true });
-        const lines = chunk.split("\n");
-        for (const line of lines) {
-          if (line.startsWith("data: ")) {
-            const dataStr = line.replace("data: ", "").trim();
-            if (dataStr === "[DONE]") break;
-            try {
-              const obj = JSON.parse(dataStr);
-              if (obj.text) {
-                streamed += obj.text;
-                setMessages((prev) => {
-                  const nextMsgs = prev.map((m) => (m.id === assistantMsgId ? { ...m, content: streamed } : m));
-                  saveChatHistory(nextMsgs);
-                  return nextMsgs;
-                });
+      // 1. Try Direct Gemini SDK on client if key is configured
+      if (getClientGeminiAI()) {
+        try {
+          for await (const chunk of streamGeminiDirect(query, systemInstruction)) {
+            streamed += chunk;
+            setMessages((prev) => {
+              const nextMsgs = prev.map((m) => (m.id === assistantMsgId ? { ...m, content: streamed } : m));
+              saveChatHistory(nextMsgs);
+              return nextMsgs;
+            });
+          }
+        } catch (directErr) {
+          console.warn("Direct client Gemini failed, falling back to server:", directErr);
+        }
+      }
+
+      // 2. Try Server API if not yet streamed
+      if (!streamed.trim()) {
+        const res = await fetch("/api/ai/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            messages: updated,
+            context: financialContext,
+            customSystemPrompt: customPromptText,
+          }),
+        });
+
+        if (res.ok && res.body) {
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            const chunk = decoder.decode(value, { stream: true });
+            const lines = chunk.split("\n");
+            for (const line of lines) {
+              if (line.startsWith("data: ")) {
+                const dataStr = line.replace("data: ", "").trim();
+                if (dataStr === "[DONE]") break;
+                try {
+                  const obj = JSON.parse(dataStr);
+                  if (obj.text) {
+                    streamed += obj.text;
+                    setMessages((prev) => {
+                      const nextMsgs = prev.map((m) => (m.id === assistantMsgId ? { ...m, content: streamed } : m));
+                      saveChatHistory(nextMsgs);
+                      return nextMsgs;
+                    });
+                  }
+                } catch {
+                  // ignore parse errors
+                }
               }
-            } catch {
-              // ignore parse errors
             }
           }
         }
       }
+
+      // 3. If neither produced text, stream high-precision mathematical financial advice
+      if (!streamed.trim()) {
+        await streamFallbackResponse(assistantMsgId, query);
+      }
     } catch (e) {
-      console.error(e);
-      setMessages((prev) => {
-        const errMsgs = prev.map((m) =>
-          m.id === assistantMsgId
-            ? { ...m, content: "Не удалось получить ответ от AI. Пожалуйста, попробуйте еще раз." }
-            : m
-        );
-        saveChatHistory(errMsgs);
-        return errMsgs;
-      });
+      console.warn("AI Chat stream unavailable, activating smart client advisor:", e);
+      await streamFallbackResponse(assistantMsgId, query);
     } finally {
       setIsStreaming(false);
     }

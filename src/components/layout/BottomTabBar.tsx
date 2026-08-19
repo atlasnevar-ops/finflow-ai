@@ -1,5 +1,5 @@
 import React from "react";
-import { LayoutDashboard, ArrowLeftRight, PieChart, Bot, Plus } from "lucide-react";
+import { LayoutDashboard, ArrowLeftRight, PieChart, Bot, Plus, Settings } from "lucide-react";
 import { NavTab } from "./Sidebar";
 
 interface BottomTabBarProps {
@@ -17,8 +17,8 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
     { id: "dashboard" as NavTab, label: "Дашборд", icon: LayoutDashboard },
     { id: "transactions" as NavTab, label: "История", icon: ArrowLeftRight },
     { id: "fab" as const, label: "", icon: Plus, isFab: true },
-    { id: "budgets" as NavTab, label: "Бюджет", icon: PieChart },
     { id: "advisor" as NavTab, label: "AI Советник", icon: Bot, isAi: true },
+    { id: "settings" as NavTab, label: "Настройки", icon: Settings },
   ];
 
   return (
@@ -30,6 +30,7 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
               <div key="fab-btn" className="relative -top-5 flex justify-center">
                 <button
                   id="mobile-bottom-fab-add"
+                  type="button"
                   onClick={onOpenAddModal}
                   className="w-14 h-14 rounded-full bg-gradient-to-tr from-[#00F2FE] via-[#6366F1] to-[#FF4B72] p-[2px] shadow-[0_0_25px_rgba(0,242,254,0.5)] active:scale-90 transition-transform cursor-pointer"
                 >
@@ -48,6 +49,7 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
             <button
               key={item.id}
               id={`tab-${item.id}`}
+              type="button"
               onClick={() => onSelectTab(item.id as NavTab)}
               className={`flex flex-col items-center justify-center w-16 py-1 rounded-xl transition-all cursor-pointer ${
                 isActive

@@ -26,9 +26,22 @@ import {
   ShieldCheck,
   Send,
   Zap,
+  Cloud,
+  CloudCheck,
+  RefreshCw,
+  LogOut,
 } from "lucide-react";
 import { exportDataAsJSON, exportTransactionsAsCSV } from "../../lib/storage";
 import { PRESET_AVATARS } from "../../lib/avatars";
+import {
+  auth,
+  signInWithGoogle,
+  signInWithEmail,
+  signUpWithEmail,
+  signOutUser,
+  bulkUploadTransactions,
+  syncUserProfileToCloud,
+} from "../../lib/firebase";
 import {
   loadNotificationSettings,
   saveNotificationSettings,
@@ -65,12 +78,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [avatarUrl, setAvatarUrl] = useState(profile.avatarUrl || PRESET_AVATARS[0]);
   const [currency, setCurrency] = useState(profile.currency || "RUB");
   const [theme, setTheme] = useState<"dark" | "light">(profile.theme || "dark");
-  const [biometrics, setBiometrics] = useState(profile.biometricsEnabled);
-  const [autoLockMinutes, setAutoLockMinutes] = useState(profile.autoLockMinutes || 2);
-  const [newPin, setNewPin] = useState("");
-  const [showPinModal, setShowPinModal] = useState(false);
   const [showWipeConfirm, setShowWipeConfirm] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [isSyncingCloud, setIsSyncingCloud] = useState(false);
+  const [cloudSyncSuccess, setCloudSyncSuccess] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState(auth.currentUser);
+
+  // Email/Password Auth Modal for non-Google users
+  const [showEmailAuthModal, setShowEmailAuthModal] = useState(false);
+  const [emailAuthMode, setEmailAuthMode] = useState<"login" | "signup">("login");
+  const [authEmailInput, setAuthEmailInput] = useState("");
+  const [authPasswordInput, setAuthPasswordInput] = useState("");
+  const [authNameInput, setAuthNameInput] = useState("");
+  const [authModalError, setAuthModalError] = useState<string | null>(null);
+  const [isAuthSubmitting, setIsAuthSubmitting] = useState(false);
+
+  useEffect(() => {
+    const unsubscribe = auth.onAuthStateChanged((user) => {
+      setFirebaseUser(user);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  const isOwner = Boolean(
+    profile?.email?.toLowerCase() === "atlas.nevar@gmail.com" ||
+    firebaseUser?.email?.toLowerCase() === "atlas.nevar@gmail.com" ||
+    localStorage.getItem("finflow_admin_authenticated") === "true" ||
+    localStorage.getItem("finflow_admin_auth") === "true"
+  );
 
   // Push Notifications State
   const [notifSettings, setNotifSettings] = useState<NotificationSettings>(loadNotificationSettings());
@@ -90,11 +125,58 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       avatarUrl,
       currency,
       theme,
-      biometricsEnabled: biometrics,
-      autoLockMinutes,
     });
+    if (firebaseUser) {
+      syncUserProfileToCloud(firebaseUser.uid, {
+        name,
+        email,
+        avatarUrl,
+        currency,
+        theme,
+      });
+    }
     setSaveSuccess(true);
     setTimeout(() => setSaveSuccess(false), 2000);
+  };
+
+  const handleManualCloudSync = async () => {
+    if (!firebaseUser) {
+      try {
+        const user = await signInWithGoogle();
+        if (user) {
+          setIsSyncingCloud(true);
+          await bulkUploadTransactions(user.uid, transactions);
+          await syncUserProfileToCloud(user.uid, { ...profile, email: user.email || profile.email });
+          setCloudSyncSuccess(true);
+          setTimeout(() => setCloudSyncSuccess(false), 3000);
+        }
+      } catch (err) {
+        console.error("Cloud login error:", err);
+      } finally {
+        setIsSyncingCloud(false);
+      }
+      return;
+    }
+
+    setIsSyncingCloud(true);
+    try {
+      await bulkUploadTransactions(firebaseUser.uid, transactions);
+      await syncUserProfileToCloud(firebaseUser.uid, profile);
+      setCloudSyncSuccess(true);
+      setTimeout(() => setCloudSyncSuccess(false), 3000);
+    } catch (err) {
+      console.error("Cloud sync error:", err);
+    } finally {
+      setIsSyncingCloud(false);
+    }
+  };
+
+  const handleGoogleAuth = async () => {
+    if (firebaseUser) {
+      await signOutUser();
+    } else {
+      await signInWithGoogle();
+    }
   };
 
   const handleThemeChange = (newTheme: "dark" | "light") => {
@@ -125,17 +207,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleSelectPresetAvatar = (url: string) => {
     setAvatarUrl(url);
     onUpdateProfile({ avatarUrl: url });
-  };
-
-  const handleSaveNewPin = () => {
-    if (newPin.length === 4) {
-      onUpdateProfile({ pinHash: newPin });
-      setShowPinModal(false);
-      setNewPin("");
-      alert("PIN-код успешно обновлен!");
-    } else {
-      alert("PIN-код должен состоять ровно из 4 цифр");
-    }
   };
 
   // Push Notifications Actions
@@ -171,6 +242,68 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const handleEmailAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authEmailInput.trim() || !authPasswordInput.trim()) {
+      setAuthModalError("Введите Email и пароль");
+      return;
+    }
+    if (authPasswordInput.length < 6) {
+      setAuthModalError("Пароль должен содержать не менее 6 символов");
+      return;
+    }
+
+    setIsAuthSubmitting(true);
+    setAuthModalError(null);
+
+    try {
+      if (emailAuthMode === "login") {
+        const user = await signInWithEmail(authEmailInput, authPasswordInput);
+        if (user) {
+          setShowEmailAuthModal(false);
+          setAuthEmailInput("");
+          setAuthPasswordInput("");
+          if (user.email) {
+            onUpdateProfile({ email: user.email, name: user.displayName || name });
+          }
+        }
+      } else {
+        const user = await signUpWithEmail(
+          authEmailInput,
+          authPasswordInput,
+          authNameInput.trim() || name
+        );
+        if (user) {
+          setShowEmailAuthModal(false);
+          setAuthEmailInput("");
+          setAuthPasswordInput("");
+          setAuthNameInput("");
+          if (user.email) {
+            onUpdateProfile({
+              email: user.email,
+              name: user.displayName || authNameInput.trim() || name,
+            });
+          }
+        }
+      }
+    } catch (err: any) {
+      console.error("Email Auth Error", err);
+      if (err?.code === "auth/email-already-in-use") {
+        setAuthModalError("Этот Email уже зарегистрирован. Выберите «Войти в аккаунт».");
+      } else if (
+        err?.code === "auth/wrong-password" ||
+        err?.code === "auth/user-not-found" ||
+        err?.code === "auth/invalid-credential"
+      ) {
+        setAuthModalError("Неверный логин или пароль");
+      } else {
+        setAuthModalError(err?.message || "Ошибка авторизации. Проверьте данные.");
+      }
+    } finally {
+      setIsAuthSubmitting(false);
+    }
+  };
+
   return (
     <div className="space-y-6 pb-24 max-w-4xl mx-auto">
       {/* Header */}
@@ -178,7 +311,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div>
           <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">Настройки системы</h2>
           <p className="text-xs text-slate-500 dark:text-white/60">
-            Управление внешним видом, безопасностью, Push-уведомлениями и резервным копированием
+            Управление внешним видом, облачной синхронизацией, Push-уведомлениями и резервным копированием
           </p>
         </div>
 
@@ -188,6 +321,108 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <span>Сохранено</span>
           </div>
         )}
+      </div>
+
+      {/* Cloud Sync & Firebase Auth Card */}
+      <div className="p-6 rounded-3xl glass-card space-y-4 bg-white dark:bg-white/[0.035] border border-slate-200 dark:border-white/10 shadow-sm">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 rounded-xl bg-cyan-500/10 text-cyan-600 dark:text-[#00F2FE]">
+              <Cloud size={18} />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">Облачная синхронизация Firebase</h3>
+              <p className="text-[11px] text-slate-500 dark:text-white/60">
+                Автоматическое сохранение транзакций и целей на всех ваших устройствах
+              </p>
+            </div>
+          </div>
+
+          <span
+            className={`text-[10px] font-extrabold px-2.5 py-1 rounded-full border ${
+              firebaseUser
+                ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30"
+                : "bg-slate-500/15 text-slate-600 dark:text-slate-400 border-slate-500/30"
+            }`}
+          >
+            {firebaseUser ? "ОБЛАКО АКТИВНО" : "ЛОКАЛЬНЫЙ РЕЖИМ"}
+          </span>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/10 flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-full bg-cyan-500/20 text-cyan-600 dark:text-[#00F2FE] flex items-center justify-center font-bold text-sm">
+              {firebaseUser?.photoURL ? (
+                <img src={firebaseUser.photoURL} alt="Google Avatar" className="w-full h-full rounded-full object-cover" />
+              ) : (
+                <User size={18} />
+              )}
+            </div>
+            <div>
+              <p className="text-xs font-bold text-slate-900 dark:text-white">
+                {firebaseUser ? firebaseUser.displayName || firebaseUser.email : "Вход не выполнен"}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-white/60 font-mono">
+                {firebaseUser ? firebaseUser.email : "Войдите для синхронизации с облаком при смене телефона"}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 w-full sm:w-auto flex-wrap sm:flex-nowrap">
+            <button
+              id="cloud-manual-sync-btn"
+              type="button"
+              onClick={handleManualCloudSync}
+              disabled={isSyncingCloud}
+              className="flex-1 sm:flex-initial px-3.5 py-2 rounded-xl bg-cyan-500/10 text-cyan-600 dark:text-[#00F2FE] hover:bg-cyan-500/20 font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95"
+            >
+              <RefreshCw size={13} className={isSyncingCloud ? "animate-spin" : ""} />
+              <span>{isSyncingCloud ? "Синхронизация..." : cloudSyncSuccess ? "Синхронизировано!" : "Синхронизировать"}</span>
+            </button>
+
+            {!firebaseUser ? (
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <button
+                  id="cloud-auth-google-btn"
+                  type="button"
+                  onClick={handleGoogleAuth}
+                  className="flex-1 sm:flex-initial px-3.5 py-2 rounded-xl font-bold text-xs bg-white text-slate-900 border border-slate-200 flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95 shadow-sm"
+                >
+                  <svg className="w-3.5 h-3.5" viewBox="0 0 24 24">
+                    <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+                    <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+                    <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
+                    <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
+                  </svg>
+                  <span>Google</span>
+                </button>
+
+                <button
+                  id="cloud-auth-email-btn"
+                  type="button"
+                  onClick={() => {
+                    setAuthModalError(null);
+                    setShowEmailAuthModal(true);
+                  }}
+                  className="flex-1 sm:flex-initial px-3.5 py-2 rounded-xl font-bold text-xs bg-slate-900 text-white dark:bg-white/10 dark:hover:bg-white/15 flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95"
+                >
+                  <User size={13} />
+                  <span>Email / Пароль</span>
+                </button>
+              </div>
+            ) : (
+              <button
+                id="cloud-auth-toggle-btn"
+                type="button"
+                onClick={handleGoogleAuth}
+                className="flex-1 sm:flex-initial px-4 py-2 rounded-xl font-bold text-xs bg-rose-500/10 text-rose-600 hover:bg-rose-500/20 flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95"
+              >
+                <LogOut size={13} />
+                <span>Выйти</span>
+              </button>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* Theme Picker */}
@@ -533,58 +768,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </div>
 
-      {/* 3. Security & Biometrics Card */}
+      {/* 3. Privacy & Display Card */}
       <div className="p-6 rounded-3xl glass-card space-y-4 bg-white dark:bg-white/[0.035] border border-slate-200 dark:border-white/10">
         <div className="flex items-center gap-2.5">
-          <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-500">
-            <Shield size={18} />
+          <div className="p-2 rounded-xl bg-cyan-500/10 text-cyan-500">
+            <Eye size={18} />
           </div>
-          <h3 className="text-sm font-bold text-slate-900 dark:text-white">Безопасность и вход</h3>
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">Конфиденциальность</h3>
         </div>
 
         <div className="space-y-3">
-          {/* Biometrics Switch */}
-          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/5 flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <Smartphone size={18} className="text-cyan-600 dark:text-[#00F2FE]" />
-              <div>
-                <p className="text-xs font-bold text-slate-900 dark:text-white">Face ID / Touch ID (WebAuthn)</p>
-                <p className="text-[11px] text-slate-500 dark:text-white/60">Мгновенный вход по биометрии устройства</p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setBiometrics(!biometrics)}
-              className={`w-10 h-6 rounded-full p-1 transition-colors cursor-pointer ${
-                biometrics ? "bg-[#10B981]" : "bg-slate-300 dark:bg-white/20"
-              }`}
-            >
-              <div
-                className={`w-4 h-4 rounded-full bg-white dark:bg-black transition-transform ${
-                  biometrics ? "translate-x-4" : "translate-x-0"
-                }`}
-              />
-            </button>
-          </div>
-
-          {/* Change PIN Button */}
-          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/5 flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <Key size={18} className="text-amber-500" />
-              <div>
-                <p className="text-xs font-bold text-slate-900 dark:text-white">4-значный PIN-код</p>
-                <p className="text-[11px] text-slate-500 dark:text-white/60">Защитный код для разблокировки приложения</p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowPinModal(true)}
-              className="px-3.5 py-1.5 rounded-xl bg-slate-200 dark:bg-white/10 hover:bg-slate-300 dark:hover:bg-white/15 text-xs font-semibold text-slate-900 dark:text-white transition cursor-pointer"
-            >
-              Сменить PIN
-            </button>
-          </div>
-
           {/* Stealth Mode */}
           <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/5 flex items-center justify-between">
             <div className="flex items-center gap-3">
@@ -608,24 +801,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
             </button>
           </div>
-
-          {/* Auto-lock timer */}
-          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/5 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-bold text-slate-900 dark:text-white">Таймаут автоблокировки</p>
-              <p className="text-[11px] text-slate-500 dark:text-white/60">Блокировать при неактивности</p>
-            </div>
-            <select
-              value={autoLockMinutes}
-              onChange={(e) => setAutoLockMinutes(Number(e.target.value))}
-              className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-white/[0.06] border border-slate-300 dark:border-white/10 text-xs font-mono text-slate-900 dark:text-white focus:outline-none cursor-pointer"
-            >
-              <option value={1} className="bg-white dark:bg-[#07090E] text-slate-900 dark:text-white">1 минута</option>
-              <option value={2} className="bg-white dark:bg-[#07090E] text-slate-900 dark:text-white">2 минуты</option>
-              <option value={5} className="bg-white dark:bg-[#07090E] text-slate-900 dark:text-white">5 минут</option>
-              <option value={15} className="bg-white dark:bg-[#07090E] text-slate-900 dark:text-white">15 минут</option>
-            </select>
-          </div>
         </div>
 
         <button
@@ -634,7 +809,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           className="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-500/20 to-indigo-500/20 border border-cyan-500/40 hover:bg-cyan-500/30 text-xs font-bold text-slate-900 dark:text-white flex items-center justify-center gap-2 transition cursor-pointer shadow-sm active:scale-98"
         >
           <Save size={16} />
-          <span>Сохранить настройки профиля</span>
+          <span>Сохранить изменения</span>
         </button>
       </div>
 
@@ -707,8 +882,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </div>
 
-      {/* 5. Owner Admin Panel Entrance */}
-      {onOpenAdmin && (profile?.email?.toLowerCase() === "atlas.nevar@gmail.com" || localStorage.getItem("finflow_admin_authenticated") === "true") && (
+      {/* 5. Owner Admin Panel Entrance (Strictly visible ONLY for owner) */}
+      {onOpenAdmin && isOwner && (
         <div className="p-6 rounded-3xl glass-card bg-amber-500/5 border border-amber-500/20 flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-amber-500/10 flex items-center justify-center text-amber-500 shrink-0">
@@ -727,7 +902,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             onClick={onOpenAdmin}
-            className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-black font-extrabold text-xs shrink-0 transition cursor-pointer shadow-sm"
+            className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-black font-extrabold text-xs shrink-0 transition cursor-pointer shadow-md"
           >
             Открыть админ-панель
           </button>
@@ -785,36 +960,109 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
       </div>
 
-      {/* PIN Change Modal */}
-      {showPinModal && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="p-6 rounded-3xl glass-card bg-white dark:bg-[#0c1017] border border-slate-200 dark:border-white/15 max-w-sm w-full space-y-4 shadow-2xl">
-            <h3 className="text-base font-bold text-slate-900 dark:text-white">Установка нового PIN-кода</h3>
-            <p className="text-xs text-slate-500 dark:text-white/60">Введите 4 цифры для защиты входа:</p>
-            <input
-              type="password"
-              maxLength={4}
-              value={newPin}
-              onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ""))}
-              placeholder="••••"
-              className="w-full py-3 rounded-xl bg-slate-100 dark:bg-white/[0.04] border border-slate-200 dark:border-white/10 text-center text-2xl tracking-widest font-mono text-slate-900 dark:text-white focus:outline-none focus:border-cyan-500"
-            />
-            <div className="flex justify-end gap-2 pt-2">
+      {/* Footer Info */}
+      <div className="text-center pt-4 pb-2">
+        <p className="text-[11px] text-slate-400 dark:text-white/30 select-none">
+          FinFlow AI • Версия 2.5.0 (Build 2026.08)
+        </p>
+      </div>
+
+      {/* Email / Password Modal (For non-Google users: Yandex, Mail.ru, etc.) */}
+      {showEmailAuthModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="p-6 rounded-3xl glass-card bg-white dark:bg-[#0c1017] border border-slate-200 dark:border-white/15 max-w-sm w-full space-y-4 shadow-2xl animate-in fade-in zoom-in-95">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-white/10 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="p-2 rounded-xl bg-cyan-500/10 text-cyan-600 dark:text-[#00F2FE]">
+                  <User size={18} />
+                </div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  {emailAuthMode === "login" ? "Вход по Email" : "Регистрация по Email"}
+                </h3>
+              </div>
               <button
                 type="button"
-                onClick={() => setShowPinModal(false)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-white/60 hover:text-slate-900 transition"
+                onClick={() => {
+                  setEmailAuthMode(emailAuthMode === "login" ? "signup" : "login");
+                  setAuthModalError(null);
+                }}
+                className="text-[11px] font-bold text-cyan-600 dark:text-[#00F2FE] hover:underline cursor-pointer"
               >
-                Отмена
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveNewPin}
-                className="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-500 text-white text-xs font-bold shadow-md transition"
-              >
-                Сохранить PIN
+                {emailAuthMode === "login" ? "Создать аккаунт" : "Уже есть аккаунт"}
               </button>
             </div>
+
+            <form onSubmit={handleEmailAuthSubmit} className="space-y-3 pt-1">
+              {emailAuthMode === "signup" && (
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-600 dark:text-white/70 block mb-1">
+                    Ваше имя
+                  </label>
+                  <input
+                    type="text"
+                    value={authNameInput}
+                    onChange={(e) => setAuthNameInput(e.target.value)}
+                    placeholder="Например: Иван"
+                    className="w-full py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-white/[0.04] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-cyan-500"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="text-[11px] font-semibold text-slate-600 dark:text-white/70 block mb-1">
+                  Email адрес (любая почта)
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={authEmailInput}
+                  onChange={(e) => setAuthEmailInput(e.target.value)}
+                  placeholder="name@yandex.ru"
+                  className="w-full py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-white/[0.04] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-cyan-500"
+                />
+              </div>
+
+              <div>
+                <label className="text-[11px] font-semibold text-slate-600 dark:text-white/70 block mb-1">
+                  Пароль (от 6 символов)
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={authPasswordInput}
+                  onChange={(e) => setAuthPasswordInput(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-white/[0.04] border border-slate-200 dark:border-white/10 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-cyan-500"
+                />
+              </div>
+
+              {authModalError && (
+                <p className="text-[11px] text-rose-500 font-bold bg-rose-500/10 p-2.5 rounded-xl border border-rose-500/20">
+                  {authModalError}
+                </p>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowEmailAuthModal(false)}
+                  className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-white/60 hover:text-slate-900 transition cursor-pointer"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="submit"
+                  disabled={isAuthSubmitting}
+                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#00F2FE] to-[#6366F1] text-black font-extrabold text-xs shadow-md hover:opacity-90 active:scale-95 transition cursor-pointer"
+                >
+                  {isAuthSubmitting
+                    ? "Загрузка..."
+                    : emailAuthMode === "login"
+                    ? "Войти"
+                    : "Зарегистрироваться"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

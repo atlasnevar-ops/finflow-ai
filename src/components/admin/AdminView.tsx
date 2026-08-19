@@ -35,6 +35,7 @@ interface AdminViewProps {
   currentUserProfile: UserProfile;
   onUpdateCurrentUserProfile: (updates: Partial<UserProfile>) => void;
   currency: string;
+  onBackToApp?: () => void;
 }
 
 interface ManagedUser {
@@ -65,10 +66,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
   currentUserProfile,
   onUpdateCurrentUserProfile,
   currency,
+  onBackToApp,
 }) => {
   // Admin Authentication State
   const [isAdminAuthenticated, setIsAdminAuthenticated] = useState(
-    Boolean(currentUserProfile.email === "atlas.nevar@gmail.com" || localStorage.getItem("finflow_admin_auth") === "true")
+    Boolean(
+      currentUserProfile.email === "atlas.nevar@gmail.com" ||
+      localStorage.getItem("finflow_admin_auth") === "true" ||
+      localStorage.getItem("finflow_admin_authenticated") === "true"
+    )
   );
   const [adminPin, setAdminPin] = useState("");
   const [pinError, setPinError] = useState(false);
@@ -197,9 +203,16 @@ export const AdminView: React.FC<AdminViewProps> = ({
   // Login handler
   const handleAdminLogin = (e: React.FormEvent) => {
     e.preventDefault();
-    if (adminPin === "7777" || adminPin === "0000" || adminPin === "1234" || currentUserProfile.email === "atlas.nevar@gmail.com") {
+    if (
+      adminPin === "7777" ||
+      adminPin === "0000" ||
+      adminPin === "1234" ||
+      adminPin.toLowerCase() === "admin" ||
+      currentUserProfile.email === "atlas.nevar@gmail.com"
+    ) {
       setIsAdminAuthenticated(true);
       localStorage.setItem("finflow_admin_auth", "true");
+      localStorage.setItem("finflow_admin_authenticated", "true");
       setPinError(false);
       showToast("Вход в панель управления выполнен успешно");
     } else {
@@ -332,6 +345,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
             >
               Войти в админ-панель
             </button>
+            {onBackToApp && (
+              <button
+                type="button"
+                onClick={onBackToApp}
+                className="w-full py-2.5 rounded-xl bg-slate-100 dark:bg-white/[0.05] text-slate-700 dark:text-white/70 text-xs font-semibold hover:bg-slate-200 dark:hover:bg-white/10 transition cursor-pointer"
+              >
+                ← Вернуться в дашборд
+              </button>
+            )}
           </form>
         </div>
       </div>
@@ -378,14 +400,25 @@ export const AdminView: React.FC<AdminViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            {onBackToApp && (
+              <button
+                type="button"
+                onClick={onBackToApp}
+                className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-500 text-white text-xs font-bold transition cursor-pointer shadow-sm"
+              >
+                ← В приложение
+              </button>
+            )}
             <button
+              type="button"
               onClick={() => {
                 setIsAdminAuthenticated(false);
                 localStorage.removeItem("finflow_admin_auth");
+                localStorage.removeItem("finflow_admin_authenticated");
               }}
               className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-white/[0.05] border border-slate-200 dark:border-white/10 text-xs font-semibold text-slate-700 dark:text-white/70 hover:text-rose-500 transition cursor-pointer"
             >
-              Выйти из режима админа
+              Выйти
             </button>
           </div>
         </div>

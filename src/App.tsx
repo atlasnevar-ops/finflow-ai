@@ -19,8 +19,20 @@ import {
   saveStealthMode,
   wipeAllData,
 } from "./lib/storage";
+import {
+  auth,
+  db,
+  saveTransactionToCloud,
+  deleteTransactionFromCloud,
+  saveGoalToCloud,
+  saveSubscriptionToCloud,
+  syncUserProfileToCloud,
+  handleFirestoreError,
+  OperationType,
+} from "./lib/firebase";
+import { onAuthStateChanged, User as FirebaseUser } from "firebase/auth";
+import { doc, collection, onSnapshot } from "firebase/firestore";
 import { checkDailyTransactionsReminder } from "./lib/notifications";
-import { PinLockScreen } from "./components/security/PinLockScreen";
 import { OnboardingFlow } from "./components/onboarding/OnboardingFlow";
 import { Navbar } from "./components/layout/Navbar";
 import { Sidebar } from "./components/layout/Sidebar";
@@ -43,15 +55,109 @@ export function App() {
   const [goals, setGoals] = useState<SavingsGoal[]>(loadSavingsGoals());
   const [subscriptions, setSubscriptions] = useState<Subscription[]>(loadSubscriptions());
   const [stealth, setStealth] = useState<boolean>(loadStealthMode());
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(auth.currentUser);
 
   // 2. Navigation & UI State
   const [activeTab, setActiveTab] = useState<string>("dashboard");
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [advisorInitialPrompt, setAdvisorInitialPrompt] = useState<string>("");
-  const [isLocked, setIsLocked] = useState<boolean>(() => {
-    const p = loadUserProfile();
-    return Boolean(p?.hasCompletedOnboarding && p?.pinHash);
-  });
+
+  // Firebase Auth and Real-time Firestore Listeners
+  useEffect(() => {
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+    });
+    return () => unsubAuth();
+  }, []);
+
+  useEffect(() => {
+    if (!firebaseUser) return;
+    const uid = firebaseUser.uid;
+
+    // Listen to User Profile
+    const profileDocPath = `users/${uid}`;
+    const unsubProfile = onSnapshot(
+      doc(db, "users", uid),
+      (snap) => {
+        if (snap.exists()) {
+          const cloudData = snap.data() as Partial<UserProfile>;
+          setProfile((prev) => {
+            const merged = { ...prev, ...cloudData };
+            saveUserProfile(merged);
+            return merged;
+          });
+        }
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.GET, profileDocPath);
+      }
+    );
+
+    // Listen to Transactions
+    const txsPath = `users/${uid}/transactions`;
+    const unsubTxs = onSnapshot(
+      collection(db, "users", uid, "transactions"),
+      (snap) => {
+        if (!snap.empty) {
+          const cloudTxs: Transaction[] = [];
+          snap.forEach((docSnap) => {
+            cloudTxs.push(docSnap.data() as Transaction);
+          });
+          cloudTxs.sort((a, b) => new Date(`${b.date}T${b.time || "00:00"}`).getTime() - new Date(`${a.date}T${a.time || "00:00"}`).getTime());
+          setTransactions(cloudTxs);
+          saveTransactions(cloudTxs);
+        }
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.GET, txsPath);
+      }
+    );
+
+    // Listen to Goals
+    const goalsPath = `users/${uid}/goals`;
+    const unsubGoals = onSnapshot(
+      collection(db, "users", uid, "goals"),
+      (snap) => {
+        if (!snap.empty) {
+          const cloudGoals: SavingsGoal[] = [];
+          snap.forEach((docSnap) => {
+            cloudGoals.push(docSnap.data() as SavingsGoal);
+          });
+          setGoals(cloudGoals);
+          saveSavingsGoals(cloudGoals);
+        }
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.GET, goalsPath);
+      }
+    );
+
+    // Listen to Subscriptions
+    const subsPath = `users/${uid}/subscriptions`;
+    const unsubSubs = onSnapshot(
+      collection(db, "users", uid, "subscriptions"),
+      (snap) => {
+        if (!snap.empty) {
+          const cloudSubs: Subscription[] = [];
+          snap.forEach((docSnap) => {
+            cloudSubs.push(docSnap.data() as Subscription);
+          });
+          setSubscriptions(cloudSubs);
+          saveSubscriptions(cloudSubs);
+        }
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.GET, subsPath);
+      }
+    );
+
+    return () => {
+      unsubProfile();
+      unsubTxs();
+      unsubGoals();
+      unsubSubs();
+    };
+  }, [firebaseUser]);
 
   // 3. AI Insights State
   const [insights, setInsights] = useState<AIInsight[]>([
@@ -116,32 +222,6 @@ export function App() {
     handleUpdateProfile({ theme: nextTheme });
   };
 
-  // Auto-lock timer logic
-  useEffect(() => {
-    const lockMins = profile?.autoLockMinutes;
-    if (!lockMins || lockMins <= 0 || isLocked) return;
-
-    let timeoutId: NodeJS.Timeout;
-    const resetTimer = () => {
-      clearTimeout(timeoutId);
-      timeoutId = setTimeout(() => {
-        setIsLocked(true);
-      }, lockMins * 60 * 1000);
-    };
-
-    window.addEventListener("mousemove", resetTimer);
-    window.addEventListener("keydown", resetTimer);
-    window.addEventListener("touchstart", resetTimer);
-    resetTimer();
-
-    return () => {
-      clearTimeout(timeoutId);
-      window.removeEventListener("mousemove", resetTimer);
-      window.removeEventListener("keydown", resetTimer);
-      window.removeEventListener("touchstart", resetTimer);
-    };
-  }, [profile?.autoLockMinutes, isLocked]);
-
   // Fetch AI Insights from server
   const fetchInsights = useCallback(async () => {
     setIsInsightsLoading(true);
@@ -174,34 +254,52 @@ export function App() {
     const updated = [newTx, ...transactions];
     setTransactions(updated);
     saveTransactions(updated);
+    if (firebaseUser) {
+      saveTransactionToCloud(firebaseUser.uid, newTx);
+    }
   };
 
   const handleUpdateTransaction = (updatedTx: Transaction) => {
     const updated = transactions.map((t) => (t.id === updatedTx.id ? updatedTx : t));
     setTransactions(updated);
     saveTransactions(updated);
+    if (firebaseUser) {
+      saveTransactionToCloud(firebaseUser.uid, updatedTx);
+    }
   };
 
   const handleDeleteTransaction = (id: string) => {
     const updated = transactions.filter((t) => t.id !== id);
     setTransactions(updated);
     saveTransactions(updated);
+    if (firebaseUser) {
+      deleteTransactionFromCloud(firebaseUser.uid, id);
+    }
   };
 
   const handleUpdateProfile = (updates: Partial<UserProfile>) => {
     const updated = { ...profile, ...updates };
     setProfile(updated);
     saveUserProfile(updated);
+    if (firebaseUser) {
+      syncUserProfileToCloud(firebaseUser.uid, updated);
+    }
   };
 
   const handleUpdateGoals = (newGoals: SavingsGoal[]) => {
     setGoals(newGoals);
     saveSavingsGoals(newGoals);
+    if (firebaseUser) {
+      newGoals.forEach((g) => saveGoalToCloud(firebaseUser.uid, g));
+    }
   };
 
   const handleUpdateSubscriptions = (newSubs: Subscription[]) => {
     setSubscriptions(newSubs);
     saveSubscriptions(newSubs);
+    if (firebaseUser) {
+      newSubs.forEach((s) => saveSubscriptionToCloud(firebaseUser.uid, s));
+    }
   };
 
   const handleToggleStealth = () => {
@@ -220,16 +318,15 @@ export function App() {
       name: "Пользователь",
       email: "user@finflow.ai",
       currency: "RUB",
-      pinHash: "1234",
-      biometricsEnabled: true,
+      pinHash: "",
+      biometricsEnabled: false,
       hasCompletedOnboarding: false,
       isPro: false,
-      autoLockMinutes: 2,
+      autoLockMinutes: 0,
       theme: "dark",
     };
     setProfile(resetProf);
     saveUserProfile(resetProf);
-    setIsLocked(false);
     setActiveTab("dashboard");
   };
 
@@ -239,18 +336,30 @@ export function App() {
       if (data.transactions) {
         setTransactions(data.transactions);
         saveTransactions(data.transactions);
+        if (firebaseUser) {
+          data.transactions.forEach((tx: Transaction) => saveTransactionToCloud(firebaseUser.uid, tx));
+        }
       }
       if (data.profile) {
         setProfile(data.profile);
         saveUserProfile(data.profile);
+        if (firebaseUser) {
+          syncUserProfileToCloud(firebaseUser.uid, data.profile);
+        }
       }
       if (data.goals) {
         setGoals(data.goals);
         saveSavingsGoals(data.goals);
+        if (firebaseUser) {
+          data.goals.forEach((g: SavingsGoal) => saveGoalToCloud(firebaseUser.uid, g));
+        }
       }
       if (data.subscriptions) {
         setSubscriptions(data.subscriptions);
         saveSubscriptions(data.subscriptions);
+        if (firebaseUser) {
+          data.subscriptions.forEach((s: Subscription) => saveSubscriptionToCloud(firebaseUser.uid, s));
+        }
       }
       alert("Данные успешно восстановлены!");
     } catch (e) {
@@ -266,10 +375,16 @@ export function App() {
     const updated = { ...profile, ...profileUpdates, hasCompletedOnboarding: true };
     setProfile(updated);
     saveUserProfile(updated);
+    if (firebaseUser) {
+      syncUserProfileToCloud(firebaseUser.uid, updated);
+    }
     if (initialGoal) {
       const updatedGoals = [initialGoal, ...goals];
       setGoals(updatedGoals);
       saveSavingsGoals(updatedGoals);
+      if (firebaseUser) {
+        saveGoalToCloud(firebaseUser.uid, initialGoal);
+      }
     }
     if (initialBalance && initialBalance > 0) {
       const initTx: Transaction = {
@@ -286,8 +401,10 @@ export function App() {
       const updatedTxs = [initTx, ...transactions];
       setTransactions(updatedTxs);
       saveTransactions(updatedTxs);
+      if (firebaseUser) {
+        saveTransactionToCloud(firebaseUser.uid, initTx);
+      }
     }
-    setIsLocked(false);
   };
 
   // Financial summary context for AI components
@@ -314,18 +431,7 @@ export function App() {
         <OnboardingFlow onComplete={handleOnboardingComplete} />
       )}
 
-      {/* 2. PIN / Biometrics Lock Screen */}
-      {Boolean(profile?.hasCompletedOnboarding && isLocked) && (
-        <PinLockScreen
-          profile={profile}
-          expectedPin={profile?.pinHash || "1234"}
-          biometricsEnabled={profile?.biometricsEnabled}
-          onUnlock={() => setIsLocked(false)}
-          onQuickDemo={() => setIsLocked(false)}
-        />
-      )}
-
-      {/* 3. Main App Shell */}
+      {/* 2. Main App Shell */}
       <div className="flex-1 flex flex-col">
         {/* Top iOS Glass Navbar */}
         <Navbar
@@ -339,7 +445,6 @@ export function App() {
           onToggleTheme={handleToggleTheme}
           onOpenSettings={() => setActiveTab("settings")}
           onOpenSubscription={() => setActiveTab("subscription")}
-          onLock={() => setIsLocked(true)}
         />
 
         <div className="flex-1 flex max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 gap-8">
@@ -503,6 +608,7 @@ export function App() {
                     currentUserProfile={profile}
                     onUpdateCurrentUserProfile={handleUpdateProfile}
                     currency={profile?.currency || "RUB"}
+                    onBackToApp={() => setActiveTab("dashboard")}
                   />
                 </motion.div>
               )}

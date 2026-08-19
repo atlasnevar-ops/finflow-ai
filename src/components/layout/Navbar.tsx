@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { UserProfile, Transaction, Subscription, SavingsGoal } from "../../types";
-import { Eye, EyeOff, Bell, Sparkles, Shield, X, Sun, Moon } from "lucide-react";
+import { Eye, EyeOff, Bell, Sparkles, Shield, X, Sun, Moon, Settings } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { generateLiveNotifications, AppNotification } from "../../lib/notifications";
 
@@ -15,7 +15,6 @@ interface NavbarProps {
   onToggleTheme?: () => void;
   onOpenSettings: () => void;
   onOpenSubscription: () => void;
-  onLock?: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -29,7 +28,6 @@ export const Navbar: React.FC<NavbarProps> = ({
   onToggleTheme,
   onOpenSettings,
   onOpenSubscription,
-  onLock,
 }) => {
   const [showNotifications, setShowNotifications] = useState(false);
   const isStealth = stealth || Boolean(profile?.stealthModeEnabled);
@@ -56,15 +54,20 @@ export const Navbar: React.FC<NavbarProps> = ({
   };
 
   return (
-    <header className="sticky top-0 z-30 w-full glass-nav px-4 sm:px-8 py-3.5 transition-all bg-white/95 dark:bg-[#07090E]/80 border-b border-slate-200 dark:border-white/10">
+    <header
+      className="sticky top-0 z-30 w-full glass-nav px-4 sm:px-8 pb-3 transition-all bg-white/95 dark:bg-[#07090E]/80 border-b border-slate-200 dark:border-white/10"
+      style={{ paddingTop: "max(env(safe-area-inset-top, 0px), 14px)" }}
+    >
       <div className="max-w-7xl mx-auto flex items-center justify-between">
-        {/* User Info & Greeting */}
-        <div className="flex items-center gap-3">
-          <div
-            id="user-avatar-btn"
-            onClick={onOpenSettings}
-            className="relative cursor-pointer group"
-          >
+        {/* User Info & Greeting - Whole unit is clickable */}
+        <button
+          id="user-avatar-btn"
+          type="button"
+          onClick={onOpenSettings}
+          className="flex items-center gap-3 text-left p-1 -ml-1 rounded-2xl hover:bg-slate-100 dark:hover:bg-white/[0.05] transition cursor-pointer group"
+          title="Открыть Настройки профиля"
+        >
+          <div className="relative shrink-0">
             <div className="w-10 h-10 rounded-full p-[1.5px] bg-gradient-to-tr from-[#00F2FE] via-[#6366F1] to-[#FF4B72]">
               <img
                 src={avatarUrl}
@@ -83,27 +86,29 @@ export const Navbar: React.FC<NavbarProps> = ({
           <div>
             <div className="flex items-center gap-2">
               <span className="text-xs text-slate-500 dark:text-white/60 font-medium">Привет,</span>
-              <span className="text-sm font-bold text-slate-900 dark:text-white tracking-tight truncate max-w-[140px] sm:max-w-[200px]">
+              <span className="text-sm font-bold text-slate-900 dark:text-white tracking-tight truncate max-w-[130px] sm:max-w-[180px]">
                 {userName.split(" ")[0]}
               </span>
-              <button
-                id="pro-badge-top"
-                onClick={onOpenSubscription}
-                className="hidden sm:inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#00F2FE]/10 text-cyan-700 dark:text-[#00F2FE] border border-[#00F2FE]/30 hover:bg-[#00F2FE]/20 transition cursor-pointer"
-              >
-                <Sparkles size={10} />
-                {isPro ? "PRO АКТИВЕН" : "UPGRADE PRO"}
-              </button>
             </div>
             <p className="text-[11px] text-cyan-600 dark:text-[#00F2FE] flex items-center gap-1 font-mono">
               <span className="w-1.5 h-1.5 rounded-full bg-[#10B981] animate-pulse" />
-              AI Синхронизирован
+              AI Активен
             </p>
           </div>
-        </div>
+        </button>
 
-        {/* Right Tools: Theme Switcher, Stealth, Notifications, FaceID status */}
+        {/* Right Tools: Settings, Theme Switcher, Stealth, Notifications */}
         <div className="flex items-center gap-2 sm:gap-3">
+          {/* Settings Button */}
+          <button
+            id="navbar-settings-btn"
+            onClick={onOpenSettings}
+            title="Настройки профиля и безопасность"
+            className="p-2.5 rounded-xl border border-slate-200 dark:border-white/10 dark:bg-white/[0.04] bg-slate-100 hover:bg-slate-200 text-slate-700 dark:text-white/80 hover:text-slate-900 dark:hover:text-white transition-all active:scale-95 flex items-center justify-center cursor-pointer shadow-sm"
+          >
+            <Settings size={18} />
+          </button>
+
           {/* Theme Switcher Toggle */}
           {onToggleTheme && (
             <button
@@ -210,15 +215,6 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </motion.div>
               )}
             </AnimatePresence>
-          </div>
-
-          {/* Biometric Shield Status Indicator */}
-          <div
-            title="Защита Face ID / Touch ID активна"
-            className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-white/[0.04] border border-slate-200 dark:border-white/10 text-slate-600 dark:text-white/70 text-xs font-mono"
-          >
-            <Shield size={14} className="text-[#10B981]" />
-            <span>PIN: {profile?.pinHash ? "••••" : "НЕТ"}</span>
           </div>
         </div>
       </div>

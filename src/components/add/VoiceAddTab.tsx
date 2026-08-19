@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef } from "react";
-import { Mic, Sparkles, CheckCircle2, Loader2, RefreshCw, Volume2, Plus, Tag, Check } from "lucide-react";
+import { Mic, MicOff, Sparkles, CheckCircle2, Loader2, RefreshCw, Volume2, Plus, Tag, Check, Send } from "lucide-react";
 import { Transaction, TransactionType, Category } from "../../types";
 import { formatMoney } from "../../lib/currencies";
-import { loadCategories, saveCategories, DEFAULT_CATEGORIES } from "../../lib/categories";
+import { loadCategories, saveCategories } from "../../lib/categories";
+import { parseTransactionFromText } from "../../lib/nlpParser";
 import confetti from "canvas-confetti";
 
 interface VoiceAddTabProps {
@@ -18,10 +19,12 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
 }) => {
   const [isListening, setIsListening] = useState(false);
   const [transcript, setTranscript] = useState("");
+  const [inputText, setInputText] = useState("");
   const [isParsing, setIsParsing] = useState(false);
   const [userCategories, setUserCategories] = useState<Category[]>(() => loadCategories());
   const [isNewCategoryProposed, setIsNewCategoryProposed] = useState(false);
   const [createdNewCategoryNotice, setCreatedNewCategoryNotice] = useState(false);
+  const [isSpeechSupported, setIsSpeechSupported] = useState(true);
 
   const [parsedResult, setParsedResult] = useState<{
     type: TransactionType;
@@ -33,6 +36,8 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
   } | null>(null);
 
   const recognitionRef = useRef<any>(null);
+  const autoParseTimeoutRef = useRef<any>(null);
+  const safetyTimeoutRef = useRef<any>(null);
 
   const demoVoiceSamples = [
     "Купил кофе и круассан в кофейне на 640 рублей",
@@ -40,14 +45,21 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
     "Заправил полный бак бензина на 2 800 рублей",
     "Оплатил абонемент в бассейн 4 500 руб",
     "Получил зарплату 180 000 рублей",
-    "Купил курс по искусственному интеллекту за 15 000 руб",
+    "Купил кроссовки в шоппинге за 12 900 руб",
   ];
 
   useEffect(() => {
+    if (typeof window === "undefined") return;
+
     const SpeechRecognition =
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
-    if (SpeechRecognition) {
+    if (!SpeechRecognition) {
+      setIsSpeechSupported(false);
+      return;
+    }
+
+    try {
       const recognition = new SpeechRecognition();
       recognition.continuous = false;
       recognition.interimResults = true;
@@ -55,12 +67,30 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
 
       recognition.onstart = () => {
         setIsListening(true);
+        // Safety timeout to prevent hanging forever
+        if (safetyTimeoutRef.current) clearTimeout(safetyTimeoutRef.current);
+        safetyTimeoutRef.current = setTimeout(() => {
+          try {
+            recognition.stop();
+          } catch {}
+          setIsListening(false);
+        }, 8000);
       };
 
       recognition.onresult = (event: any) => {
+        if (safetyTimeoutRef.current) clearTimeout(safetyTimeoutRef.current);
         const current = event.resultIndex;
         const text = event.results[current][0].transcript;
-        setTranscript(text);
+        if (text) {
+          setTranscript(text);
+          setInputText(text);
+
+          // Auto-trigger parse when user finishes sentence
+          if (autoParseTimeoutRef.current) clearTimeout(autoParseTimeoutRef.current);
+          autoParseTimeoutRef.current = setTimeout(() => {
+            handleParseText(text);
+          }, 1200);
+        }
       };
 
       recognition.onerror = (event: any) => {
@@ -70,15 +100,28 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
 
       recognition.onend = () => {
         setIsListening(false);
+        if (safetyTimeoutRef.current) clearTimeout(safetyTimeoutRef.current);
       };
 
       recognitionRef.current = recognition;
+    } catch {
+      setIsSpeechSupported(false);
     }
+
+    return () => {
+      if (safetyTimeoutRef.current) clearTimeout(safetyTimeoutRef.current);
+      if (autoParseTimeoutRef.current) clearTimeout(autoParseTimeoutRef.current);
+      try {
+        recognitionRef.current?.stop();
+      } catch {}
+    };
   }, []);
 
   const toggleListening = () => {
     if (isListening) {
-      recognitionRef.current?.stop();
+      try {
+        recognitionRef.current?.stop();
+      } catch {}
       setIsListening(false);
     } else {
       setTranscript("");
@@ -87,26 +130,43 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
       try {
         recognitionRef.current?.start();
         setIsListening(true);
-      } catch {
+      } catch (err) {
+        console.warn("Speech recognition start failed:", err);
         setIsListening(false);
       }
     }
   };
 
   const handleParseText = async (text: string) => {
-    if (!text.trim()) return;
+    const cleanText = text.trim();
+    if (!cleanText) return;
+
     setIsParsing(true);
     setIsNewCategoryProposed(false);
     setCreatedNewCategoryNotice(false);
 
     try {
-      const res = await fetch("/api/ai/parse-transaction", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, currency }),
-      });
-      const data = await res.json();
-      const parsedCat = data.category || "Прочее";
+      // 1. Try server endpoint first
+      let parsedData: any = null;
+      try {
+        const res = await fetch("/api/ai/parse-transaction", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: cleanText, currency }),
+        });
+        if (res.ok) {
+          parsedData = await res.json();
+        }
+      } catch {
+        // Fallback silently if offline or serverless without backend
+      }
+
+      // 2. Client-side NLP fallback if server unavailable
+      if (!parsedData || !parsedData.amount) {
+        parsedData = parseTransactionFromText(cleanText, currency);
+      }
+
+      const parsedCat = parsedData.category || "Прочее";
 
       // Check if this category exists in user categories
       const allCats = loadCategories();
@@ -119,15 +179,18 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
       }
 
       setParsedResult({
-        type: data.type || "expense",
-        amount: Number(data.amount) || 0,
+        type: parsedData.type || "expense",
+        amount: Number(parsedData.amount) || 500,
         category: parsedCat,
-        description: data.description || text,
-        date: data.date || new Date().toISOString().split("T")[0],
-        confidence: data.confidence || 0.95,
+        description: parsedData.description || cleanText,
+        date: parsedData.date || new Date().toISOString().split("T")[0],
+        confidence: parsedData.confidence || 0.95,
       });
     } catch (e) {
       console.error("AI Parse failed:", e);
+      // Ensure user always gets a valid parsed result
+      const fallback = parseTransactionFromText(cleanText, currency);
+      setParsedResult(fallback);
     } finally {
       setIsParsing(false);
     }
@@ -158,18 +221,28 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
 
   const handleSelectSample = (sample: string) => {
     setTranscript(sample);
+    setInputText(sample);
     handleParseText(sample);
+  };
+
+  const handleManualSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (inputText.trim()) {
+      handleParseText(inputText);
+    }
   };
 
   const handleConfirm = () => {
     if (!parsedResult || parsedResult.amount <= 0) return;
 
-    confetti({
-      particleCount: 60,
-      spread: 60,
-      origin: { y: 0.7 },
-      colors: ["#00F2FE", "#6366F1", "#10B981"],
-    });
+    try {
+      confetti({
+        particleCount: 50,
+        spread: 60,
+        origin: { y: 0.7 },
+        colors: ["#00F2FE", "#6366F1", "#10B981"],
+      });
+    } catch {}
 
     onAddTransaction({
       type: parsedResult.type,
@@ -186,36 +259,37 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
 
   return (
     <div className="space-y-6 py-2">
-      {/* 120px Giant Glowing Pulsing Mic */}
-      <div className="flex flex-col items-center justify-center py-4">
+      {/* Voice Mic Pulsing Center */}
+      <div className="flex flex-col items-center justify-center py-3">
         <div className="relative flex items-center justify-center">
           {/* Animated pulse rings */}
           {isListening && (
             <>
-              <div className="absolute w-40 h-40 rounded-full bg-[#00F2FE]/20 animate-ping pointer-events-none" />
-              <div className="absolute w-48 h-48 rounded-full bg-[#6366F1]/15 animate-pulse pointer-events-none" />
+              <div className="absolute w-36 h-36 rounded-full bg-[#00F2FE]/20 animate-ping pointer-events-none" />
+              <div className="absolute w-44 h-44 rounded-full bg-[#6366F1]/15 animate-pulse pointer-events-none" />
             </>
           )}
 
           <button
             id="voice-mic-main-btn"
+            type="button"
             onClick={toggleListening}
-            className={`w-28 h-28 sm:w-32 sm:h-32 rounded-full p-[3px] shadow-[0_0_50px_rgba(0,242,254,0.4)] transition-transform active:scale-90 cursor-pointer ${
+            className={`w-28 h-28 sm:w-32 sm:h-32 rounded-full p-[3px] shadow-[0_0_40px_rgba(0,242,254,0.35)] transition-all active:scale-90 cursor-pointer ${
               isListening
-                ? "bg-gradient-to-tr from-[#FF4B72] via-[#6366F1] to-[#00F2FE] animate-pulse"
-                : "bg-gradient-to-tr from-[#00F2FE] via-[#6366F1] to-[#FF4B72]"
+                ? "bg-gradient-to-tr from-[#FF4B72] via-[#6366F1] to-[#00F2FE] animate-pulse scale-105"
+                : "bg-gradient-to-tr from-[#00F2FE] via-[#6366F1] to-[#FF4B72] hover:scale-105"
             }`}
           >
             <div className="w-full h-full bg-[#07090E] rounded-full flex flex-col items-center justify-center text-white">
               {isListening ? (
                 <>
                   <Mic size={36} className="text-[#FF4B72] animate-bounce" />
-                  <span className="text-[10px] font-mono text-white/70 mt-1 font-bold">Слушаю...</span>
+                  <span className="text-[10px] font-mono text-[#00F2FE] mt-1 font-bold">Слушаю...</span>
                 </>
               ) : (
                 <>
                   <Mic size={36} className="text-[#00F2FE]" />
-                  <span className="text-[10px] font-mono text-white/70 mt-1 font-bold">Нажмите</span>
+                  <span className="text-[10px] font-mono text-white/70 mt-1 font-bold">Нажмите и говорите</span>
                 </>
               )}
             </div>
@@ -223,7 +297,7 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
         </div>
 
         {/* Audio Wave Visualizer Bars */}
-        <div className="flex items-center gap-1.5 mt-6 h-6">
+        <div className="flex items-center gap-1.5 mt-5 h-5">
           {[40, 75, 100, 60, 90, 45, 80, 55, 95, 35].map((h, i) => (
             <div
               key={i}
@@ -231,7 +305,7 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
                 isListening ? "bg-[#00F2FE]" : "bg-slate-300 dark:bg-white/10"
               }`}
               style={{
-                height: isListening ? `${Math.max(15, Math.round(h * Math.random()))}%` : "15%",
+                height: isListening ? `${Math.max(20, Math.round(h * (0.4 + Math.random() * 0.6)))}%` : "20%",
               }}
             />
           ))}
@@ -239,21 +313,49 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
 
         <p className="text-xs text-slate-500 dark:text-white/50 text-center mt-2 font-medium">
           {isListening
-            ? "Произнесите сумму, покупку или доход..."
-            : "Или выберите быстрый пример ниже:"}
+            ? "Скажите, например: «Кофе и завтрак 450 рублей»"
+            : "Нажмите на микрофон или введите фразу текстом ниже:"}
         </p>
       </div>
+
+      {/* Manual text input / Dictation bar (100% reliable on iOS & Desktop) */}
+      <form onSubmit={handleManualSubmit} className="space-y-2">
+        <div className="relative flex items-center">
+          <input
+            type="text"
+            value={inputText}
+            onChange={(e) => setInputText(e.target.value)}
+            placeholder="Например: Заправил бензин на 2500 руб"
+            className="w-full pl-4 pr-24 py-3.5 rounded-2xl bg-slate-100 dark:bg-white/[0.05] border border-slate-200 dark:border-white/10 text-slate-900 dark:text-white text-sm focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500"
+          />
+          <button
+            type="submit"
+            disabled={!inputText.trim() || isParsing}
+            className="absolute right-2 px-3 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-500 text-white text-xs font-bold shadow-md hover:opacity-90 disabled:opacity-40 transition flex items-center gap-1.5 cursor-pointer"
+          >
+            {isParsing ? (
+              <Loader2 size={14} className="animate-spin" />
+            ) : (
+              <>
+                <Sparkles size={14} />
+                <span>AI Парсинг</span>
+              </>
+            )}
+          </button>
+        </div>
+      </form>
 
       {/* Quick Demo Voice Phrases */}
       <div className="space-y-2">
         <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-white/50 font-medium">
           <Volume2 size={12} />
-          <span>Быстрые примеры для проверки AI-парсера:</span>
+          <span>Быстрые примеры для проверки:</span>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           {demoVoiceSamples.map((sample, idx) => (
             <button
               key={idx}
+              type="button"
               onClick={() => handleSelectSample(sample)}
               className="p-2.5 rounded-xl bg-slate-100 dark:bg-white/[0.03] hover:bg-slate-200 dark:hover:bg-white/[0.07] border border-slate-200 dark:border-white/5 hover:border-cyan-500/40 text-left text-xs text-slate-700 dark:text-white/70 hover:text-slate-950 dark:hover:text-white transition flex items-center justify-between group cursor-pointer"
             >
@@ -263,24 +365,6 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
           ))}
         </div>
       </div>
-
-      {/* Transcript Input & Manual Parse Trigger */}
-      {transcript && (
-        <div className="p-4 rounded-2xl bg-slate-100 dark:bg-white/[0.03] border border-slate-200 dark:border-white/10 space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-mono text-cyan-600 dark:text-[#00F2FE] font-bold">Распознанная речь:</span>
-            <button
-              onClick={() => handleParseText(transcript)}
-              disabled={isParsing}
-              className="text-xs text-cyan-600 dark:text-[#00F2FE] hover:underline flex items-center gap-1 font-semibold cursor-pointer"
-            >
-              {isParsing ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
-              <span>Распознать через AI</span>
-            </button>
-          </div>
-          <p className="text-sm text-slate-900 dark:text-white font-medium italic">"{transcript}"</p>
-        </div>
-      )}
 
       {/* Parsed Result Preview Card */}
       {parsedResult && (
@@ -394,6 +478,7 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
 
           <button
             id="voice-confirm-save-btn"
+            type="button"
             onClick={handleConfirm}
             className="w-full py-3.5 rounded-xl font-bold text-sm bg-gradient-to-r from-[#00F2FE] via-[#6366F1] to-[#10B981] text-black shadow-[0_0_25px_rgba(0,242,254,0.4)] flex items-center justify-center gap-2 hover:opacity-95 active:scale-95 transition cursor-pointer"
           >

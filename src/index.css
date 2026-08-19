@@ -230,10 +230,13 @@ html.light .ambient-glow-emerald {
   background: rgba(0, 242, 254, 0.4);
 }
 
-/* Safe area padding for iOS notch and home bar */
+/* Safe area padding for iOS notch, Dynamic Island, and home indicator */
 .pb-safe {
-  padding-bottom: env(safe-area-inset-bottom, 1.25rem);
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), 0.75rem);
 }
 .pt-safe {
-  padding-top: env(safe-area-inset-top, 0.75rem);
+  padding-top: max(env(safe-area-inset-top, 0px), 0.75rem);
+}
+.pt-safe-nav {
+  padding-top: max(env(safe-area-inset-top, 0px), 14px);
 }

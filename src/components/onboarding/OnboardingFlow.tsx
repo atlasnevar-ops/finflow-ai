@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { UserProfile, SavingsGoal } from "../../types";
 import { SUPPORTED_CURRENCIES } from "../../lib/currencies";
 import { PRESET_AVATARS } from "../../lib/avatars";
+import { signInWithGoogle, signInWithEmail, signUpWithEmail } from "../../lib/firebase";
 import {
   Sparkles,
   ArrowRight,
@@ -15,6 +16,9 @@ import {
   Mail,
   Wallet,
   Lock,
+  Cloud,
+  KeyRound,
+  AlertCircle,
 } from "lucide-react";
 import confetti from "canvas-confetti";
 
@@ -28,10 +32,16 @@ interface OnboardingFlowProps {
 
 export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) => {
   const [step, setStep] = useState(1);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+  const [isEmailAuthLoading, setIsEmailAuthLoading] = useState(false);
+  const [authMode, setAuthMode] = useState<"quick" | "email">("quick");
+  const [isLoginMode, setIsLoginMode] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
 
-  // Step 1: User Profile
+  // Step 1: User Profile & Credentials
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [selectedAvatar, setSelectedAvatar] = useState(PRESET_AVATARS[0]);
 
   // Step 2: Currency & Initial Balance
@@ -42,11 +52,70 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
   const [goalTitle, setGoalTitle] = useState("Финансовая подушка безопасности");
   const [goalAmount, setGoalAmount] = useState(300000);
 
-  // Step 4: Security PIN & Biometrics
-  const [pin, setPin] = useState("");
-  const [confirmPin, setConfirmPin] = useState("");
-  const [enableBio, setEnableBio] = useState(true);
-  const [pinError, setPinError] = useState("");
+  const handleGoogleSignIn = async () => {
+    setIsGoogleLoading(true);
+    setAuthError(null);
+    try {
+      const user = await signInWithGoogle();
+      if (user) {
+        setName(user.displayName || "Пользователь");
+        setEmail(user.email || "");
+        if (user.photoURL) {
+          setSelectedAvatar(user.photoURL);
+        }
+        setStep(2);
+      }
+    } catch (error: any) {
+      console.warn("Google Sign-In cancelled or failed", error);
+      setAuthError("Не удалось войти через Google. Попробуйте еще раз или используйте Email.");
+    } finally {
+      setIsGoogleLoading(false);
+    }
+  };
+
+  const handleEmailAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email.trim() || !password.trim()) {
+      setAuthError("Заполните Email и пароль");
+      return;
+    }
+    if (password.length < 6) {
+      setAuthError("Пароль должен содержать не менее 6 символов");
+      return;
+    }
+
+    setIsEmailAuthLoading(true);
+    setAuthError(null);
+
+    try {
+      if (isLoginMode) {
+        const user = await signInWithEmail(email, password);
+        if (user) {
+          setName(user.displayName || email.split("@")[0]);
+          setEmail(user.email || email);
+          setStep(2);
+        }
+      } else {
+        const user = await signUpWithEmail(email, password, name.trim() || "Пользователь");
+        if (user) {
+          setName(user.displayName || name.trim() || "Пользователь");
+          setEmail(user.email || email);
+          setStep(2);
+        }
+      }
+    } catch (err: any) {
+      console.error("Email Auth error", err);
+      if (err?.code === "auth/email-already-in-use") {
+        setAuthError("Этот Email уже зарегистрирован. Переключитесь на «Войти в аккаунт».");
+      } else if (err?.code === "auth/wrong-password" || err?.code === "auth/user-not-found" || err?.code === "auth/invalid-credential") {
+        setAuthError("Неверный логин или пароль");
+      } else {
+        setAuthError(err?.message || "Ошибка авторизации. Проверьте данные.");
+      }
+    } finally {
+      setIsEmailAuthLoading(false);
+    }
+  };
 
   const triggerConfetti = () => {
     confetti({
@@ -66,12 +135,6 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
   };
 
   const handleFinish = () => {
-    const finalPin = pin || "1234";
-    if (pin && confirmPin && pin !== confirmPin) {
-      setPinError("PIN-коды не совпадают");
-      return;
-    }
-
     triggerConfetti();
 
     const newGoal: SavingsGoal = {
@@ -90,8 +153,8 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
         email: email.trim() || "user@finflow.ai",
         avatarUrl: selectedAvatar,
         currency: selectedCurrency,
-        pinHash: finalPin,
-        biometricsEnabled: enableBio,
+        pinHash: "",
+        biometricsEnabled: false,
         hasCompletedOnboarding: true,
         isPro: true,
       },
@@ -108,7 +171,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
         {/* Step Progress Bar */}
         <div className="flex items-center justify-between mb-6">
           <div className="flex items-center gap-2">
-            {[1, 2, 3, 4].map((i) => (
+            {[1, 2, 3].map((i) => (
               <div
                 key={i}
                 className={`h-1.5 rounded-full transition-all duration-300 ${
@@ -121,7 +184,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
               />
             ))}
           </div>
-          <span className="text-xs text-white/50 font-mono font-bold">Шаг {step} из 4</span>
+          <span className="text-xs text-white/50 font-mono font-bold">Шаг {step} из 3</span>
         </div>
 
         {/* STEP 1: Registration / Profile */}
@@ -131,74 +194,200 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
               <User size={24} />
             </div>
             <h2 className="text-2xl font-extrabold text-white">Регистрация в FinFlow</h2>
-            <p className="text-xs text-white/50 mt-1 mb-6">
-              Создайте ваш личный защищенный финансовый профиль
+            <p className="text-xs text-white/50 mt-1 mb-5">
+              Создайте защищенный профиль с облачной синхронизацией
             </p>
 
-            <form onSubmit={handleStep1Next} className="space-y-4 mb-6">
-              <div>
-                <label className="text-xs text-white/70 font-semibold mb-1.5 block">
-                  Ваше имя или никнейм
-                </label>
-                <div className="relative">
-                  <User size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-white/40" />
-                  <input
-                    type="text"
-                    required
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Например: Фёдор"
-                    className="w-full pl-10 pr-4 py-3 rounded-2xl bg-white/[0.04] border border-white/10 text-white text-sm focus:border-[#00F2FE] focus:outline-none transition"
-                  />
-                </div>
+            {authError && (
+              <div className="p-3 mb-4 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-center gap-2 text-xs text-rose-400">
+                <AlertCircle size={16} className="shrink-0" />
+                <span>{authError}</span>
               </div>
+            )}
 
-              <div>
-                <label className="text-xs text-white/70 font-semibold mb-1.5 block">
-                  Email для отчетов и доступа
-                </label>
-                <div className="relative">
-                  <Mail size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-white/40" />
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="name@example.com"
-                    className="w-full pl-10 pr-4 py-3 rounded-2xl bg-white/[0.04] border border-white/10 text-white text-sm focus:border-[#00F2FE] focus:outline-none transition"
-                  />
+            {authMode === "quick" ? (
+              <div className="space-y-4 mb-6">
+                {/* 1. One-Click Google Login */}
+                <button
+                  id="onboarding-google-signin-btn"
+                  type="button"
+                  onClick={handleGoogleSignIn}
+                  disabled={isGoogleLoading}
+                  className="w-full py-3.5 px-4 rounded-2xl font-bold text-xs bg-white text-slate-900 flex items-center justify-center gap-2.5 hover:bg-slate-100 active:scale-95 transition cursor-pointer shadow-md border border-slate-200"
+                >
+                  <svg className="w-4 h-4" viewBox="0 0 24 24">
+                    <path
+                      fill="#4285F4"
+                      d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
+                    />
+                  </svg>
+                  <span>{isGoogleLoading ? "Подключение..." : "Войти через Google (в 1 клик)"}</span>
+                </button>
+
+                {/* 2. Email / Password Login for Yandex, Mail.ru, etc. */}
+                <button
+                  type="button"
+                  onClick={() => setAuthMode("email")}
+                  className="w-full py-3 px-4 rounded-2xl font-bold text-xs bg-white/[0.06] border border-white/15 text-white flex items-center justify-center gap-2 hover:bg-white/[0.1] active:scale-95 transition cursor-pointer"
+                >
+                  <Mail size={16} className="text-[#00F2FE]" />
+                  <span>Регистрация по Email и паролю (любая почта)</span>
+                </button>
+
+                <div className="flex items-center gap-3 my-3">
+                  <div className="flex-1 h-[1px] bg-white/10" />
+                  <span className="text-[10px] text-white/40 uppercase font-bold">или без регистрации</span>
+                  <div className="flex-1 h-[1px] bg-white/10" />
                 </div>
-              </div>
 
-              <div>
-                <label className="text-xs text-white/70 font-semibold mb-2 block">
-                  Выберите аватар профиля
-                </label>
-                <div className="flex gap-2.5 overflow-x-auto pb-2">
-                  {PRESET_AVATARS.map((avatar, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => setSelectedAvatar(avatar)}
-                      className={`relative w-12 h-12 rounded-full overflow-hidden shrink-0 border-2 transition cursor-pointer ${
-                        selectedAvatar === avatar
-                          ? "border-[#00F2FE] scale-105 shadow-[0_0_12px_#00F2FE]"
-                          : "border-white/15 opacity-60 hover:opacity-100"
-                      }`}
-                    >
-                      <img src={avatar} alt="Avatar" className="w-full h-full object-cover" />
-                    </button>
-                  ))}
+                {/* 3. Fast offline start */}
+                <form onSubmit={handleStep1Next} className="space-y-4">
+                  <div>
+                    <label className="text-xs text-white/70 font-semibold mb-1.5 block">
+                      Ваше имя (для локального профиля)
+                    </label>
+                    <div className="relative">
+                      <User size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-white/40" />
+                      <input
+                        type="text"
+                        required
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        placeholder="Например: Фёдор"
+                        className="w-full pl-10 pr-4 py-3 rounded-2xl bg-white/[0.04] border border-white/10 text-white text-sm focus:border-[#00F2FE] focus:outline-none transition"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-xs text-white/70 font-semibold mb-2 block">
+                      Выберите аватар профиля
+                    </label>
+                    <div className="flex gap-2.5 overflow-x-auto pb-2">
+                      {PRESET_AVATARS.map((avatar, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => setSelectedAvatar(avatar)}
+                          className={`relative w-12 h-12 rounded-full overflow-hidden shrink-0 border-2 transition cursor-pointer ${
+                            selectedAvatar === avatar
+                              ? "border-[#00F2FE] scale-105 shadow-[0_0_12px_#00F2FE]"
+                              : "border-white/15 opacity-60 hover:opacity-100"
+                          }`}
+                        >
+                          <img src={avatar} alt="Avatar" className="w-full h-full object-cover" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="w-full py-3.5 rounded-2xl font-bold text-sm bg-gradient-to-r from-[#00F2FE] to-[#6366F1] text-black flex items-center justify-center gap-2 hover:opacity-95 active:scale-95 transition cursor-pointer shadow-lg mt-2"
+                  >
+                    <span>Начать без облака (офлайн)</span>
+                    <ArrowRight size={16} />
+                  </button>
+                </form>
+              </div>
+            ) : (
+              /* Email + Password Form (Works with Yandex, Mail.ru, Outlook, Proton, etc.) */
+              <form onSubmit={handleEmailAuthSubmit} className="space-y-4 mb-6">
+                <div className="flex items-center justify-between pb-2 border-b border-white/10">
+                  <span className="text-xs font-bold text-white">
+                    {isLoginMode ? "Вход по почте" : "Создание аккаунта"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsLoginMode(!isLoginMode);
+                      setAuthError(null);
+                    }}
+                    className="text-xs text-[#00F2FE] font-bold hover:underline cursor-pointer"
+                  >
+                    {isLoginMode ? "Создать новый аккаунт" : "Уже есть аккаунт? Войти"}
+                  </button>
                 </div>
-              </div>
 
-              <button
-                type="submit"
-                className="w-full py-3.5 rounded-2xl font-bold text-sm bg-gradient-to-r from-[#00F2FE] to-[#6366F1] text-black flex items-center justify-center gap-2 hover:opacity-95 active:scale-95 transition cursor-pointer shadow-lg mt-2"
-              >
-                <span>Продолжить</span>
-                <ArrowRight size={16} />
-              </button>
-            </form>
+                {!isLoginMode && (
+                  <div>
+                    <label className="text-xs text-white/70 font-semibold mb-1 block">Ваше имя</label>
+                    <div className="relative">
+                      <User size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-white/40" />
+                      <input
+                        type="text"
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        placeholder="Например: Иван"
+                        className="w-full pl-10 pr-4 py-2.5 rounded-2xl bg-white/[0.04] border border-white/10 text-white text-sm focus:border-[#00F2FE] focus:outline-none transition"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label className="text-xs text-white/70 font-semibold mb-1 block">
+                    Email адрес (любой: Yandex, Mail.ru, Outlook и др.)
+                  </label>
+                  <div className="relative">
+                    <Mail size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-white/40" />
+                    <input
+                      type="email"
+                      required
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="name@yandex.ru"
+                      className="w-full pl-10 pr-4 py-2.5 rounded-2xl bg-white/[0.04] border border-white/10 text-white text-sm focus:border-[#00F2FE] focus:outline-none transition"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-xs text-white/70 font-semibold mb-1 block">Пароль (от 6 символов)</label>
+                  <div className="relative">
+                    <KeyRound size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-white/40" />
+                    <input
+                      type="password"
+                      required
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full pl-10 pr-4 py-2.5 rounded-2xl bg-white/[0.04] border border-white/10 text-white text-sm focus:border-[#00F2FE] focus:outline-none transition"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setAuthMode("quick")}
+                    className="px-4 py-3 rounded-2xl bg-white/10 text-white/70 hover:text-white text-xs font-bold transition cursor-pointer"
+                  >
+                    Назад
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isEmailAuthLoading}
+                    className="flex-1 py-3 rounded-2xl font-bold text-sm bg-gradient-to-r from-[#00F2FE] to-[#6366F1] text-black flex items-center justify-center gap-2 hover:opacity-95 active:scale-95 transition cursor-pointer shadow-lg"
+                  >
+                    <span>{isEmailAuthLoading ? "Проверка..." : isLoginMode ? "Войти в облако" : "Зарегистрироваться"}</span>
+                    <ArrowRight size={16} />
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         )}
 
@@ -350,86 +539,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
               <button
                 type="button"
                 onClick={() => setStep(2)}
-                className="py-3 px-5 rounded-2xl border border-white/10 text-white/60 hover:text-white text-xs font-semibold"
-              >
-                Назад
-              </button>
-              <button
-                type="button"
-                onClick={() => setStep(4)}
-                className="flex-1 py-3.5 rounded-2xl font-bold text-sm bg-gradient-to-r from-[#00F2FE] to-[#6366F1] text-black flex items-center justify-center gap-2 hover:opacity-95 active:scale-95 transition cursor-pointer shadow-lg"
-              >
-                <span>Продолжить</span>
-                <ArrowRight size={16} />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* STEP 4: Security & PIN */}
-        {step === 4 && (
-          <div>
-            <div className="w-12 h-12 rounded-2xl bg-[#FF4B72]/10 border border-[#FF4B72]/30 flex items-center justify-center text-[#FF4B72] mb-4">
-              <Shield size={24} />
-            </div>
-            <h2 className="text-2xl font-extrabold text-white">Защита аккаунта</h2>
-            <p className="text-xs text-white/50 mt-1 mb-6">
-              Установите 4-значный PIN-код и биометрию для мгновенного входа
-            </p>
-
-            <div className="space-y-4 mb-6">
-              <div>
-                <label className="text-xs text-white/70 font-semibold mb-1.5 block">
-                  4-значный PIN-код
-                </label>
-                <input
-                  type="password"
-                  maxLength={4}
-                  value={pin}
-                  onChange={(e) => {
-                    setPin(e.target.value.replace(/\D/g, "").slice(0, 4));
-                    setPinError("");
-                  }}
-                  className="w-full px-4 py-3 rounded-2xl bg-white/[0.04] border border-white/10 text-white text-center tracking-[1em] text-lg font-mono focus:border-[#00F2FE] focus:outline-none transition"
-                  placeholder="••••"
-                />
-              </div>
-
-              {/* Biometrics Toggle */}
-              <div
-                onClick={() => setEnableBio(!enableBio)}
-                className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/10 flex items-center justify-between cursor-pointer hover:bg-white/[0.06] transition"
-              >
-                <div className="flex items-center gap-3">
-                  <Scan size={20} className="text-[#00F2FE]" />
-                  <div>
-                    <p className="text-xs font-bold text-white">Вход по Face ID / Touch ID</p>
-                    <p className="text-[11px] text-white/50">Мгновенный доступ при запуске</p>
-                  </div>
-                </div>
-                <div
-                  className={`w-10 h-6 rounded-full p-1 transition-colors ${
-                    enableBio ? "bg-[#00F2FE]" : "bg-white/20"
-                  }`}
-                >
-                  <div
-                    className={`w-4 h-4 rounded-full bg-black transition-transform ${
-                      enableBio ? "translate-x-4" : "translate-x-0"
-                    }`}
-                  />
-                </div>
-              </div>
-
-              {pinError && (
-                <p className="text-xs text-rose-400 font-semibold">{pinError}</p>
-              )}
-            </div>
-
-            <div className="flex gap-3">
-              <button
-                type="button"
-                onClick={() => setStep(3)}
-                className="py-3 px-5 rounded-2xl border border-white/10 text-white/60 hover:text-white text-xs font-semibold"
+                className="py-3 px-5 rounded-2xl border border-white/10 text-white/60 hover:text-white text-xs font-semibold cursor-pointer"
               >
                 Назад
               </button>
