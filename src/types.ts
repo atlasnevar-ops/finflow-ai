@@ -5,6 +5,7 @@ export interface Transaction {
   type: TransactionType;
   amount: number;
   category: string;
+  subcategory?: string;
   description: string;
   date: string; // YYYY-MM-DD
   time?: string; // HH:mm
@@ -23,6 +24,7 @@ export interface Category {
   icon: string;
   color: string;
   budgetLimit?: number;
+  subcategories?: string[];
 }
 
 export interface BudgetLimit {

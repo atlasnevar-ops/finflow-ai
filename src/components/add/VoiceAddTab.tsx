@@ -30,6 +30,7 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
     type: TransactionType;
     amount: number;
     category: string;
+    subcategory?: string;
     description: string;
     date: string;
     confidence?: number;
@@ -182,6 +183,7 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
         type: parsedData.type || "expense",
         amount: Number(parsedData.amount) || 500,
         category: parsedCat,
+        subcategory: parsedData.subcategory || undefined,
         description: parsedData.description || cleanText,
         date: parsedData.date || new Date().toISOString().split("T")[0],
         confidence: parsedData.confidence || 0.95,
@@ -248,6 +250,7 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
       type: parsedResult.type,
       amount: parsedResult.amount,
       category: parsedResult.category,
+      subcategory: parsedResult.subcategory,
       description: parsedResult.description,
       date: parsedResult.date,
       time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
@@ -431,9 +434,19 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
               <span className="text-slate-400 dark:text-white/40 block mb-1">Категория:</span>
               <select
                 value={parsedResult.category}
-                onChange={(e) =>
-                  setParsedResult((prev) => (prev ? { ...prev, category: e.target.value } : null))
-                }
+                onChange={(e) => {
+                  const newCat = e.target.value;
+                  const catObj = userCategories.find((c) => c.name === newCat);
+                  setParsedResult((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          category: newCat,
+                          subcategory: catObj?.subcategories?.[0] || undefined,
+                        }
+                      : null
+                  );
+                }}
                 className="w-full bg-transparent text-slate-900 dark:text-white font-semibold focus:outline-none cursor-pointer"
               >
                 {userCategories
@@ -463,6 +476,40 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
               />
             </div>
           </div>
+
+          {/* Subcategory Picker */}
+          {(() => {
+            const currentCatObj = userCategories.find((c) => c.name === parsedResult.category);
+            const subs = currentCatObj?.subcategories || [];
+            if (subs.length === 0) return null;
+            return (
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/5">
+                <span className="text-[11px] text-slate-400 dark:text-white/40 block mb-1.5 font-medium">
+                  Подкатегория:
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {subs.map((s) => (
+                    <button
+                      key={s}
+                      type="button"
+                      onClick={() =>
+                        setParsedResult((prev) =>
+                          prev ? { ...prev, subcategory: prev.subcategory === s ? undefined : s } : null
+                        )
+                      }
+                      className={`px-2 py-0.5 rounded-lg text-[10px] font-medium transition cursor-pointer border ${
+                        parsedResult.subcategory === s
+                          ? "bg-cyan-500/20 text-cyan-600 dark:text-[#00F2FE] border-cyan-500/40"
+                          : "bg-slate-100 dark:bg-white/[0.04] text-slate-600 dark:text-white/60 border-slate-200 dark:border-white/5 hover:bg-slate-200 dark:hover:bg-white/10"
+                      }`}
+                    >
+                      {s}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
 
           <div className="p-3 rounded-xl bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/5">
             <span className="text-[11px] text-slate-400 dark:text-white/40 block mb-0.5">Описание:</span>

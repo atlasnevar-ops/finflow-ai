@@ -12,8 +12,8 @@ const PORT = 3000;
 app.use(express.json({ limit: "5mb" }));
 
 // Initialize Gemini client lazily/safely
-const getGeminiAI = () => {
-  const apiKey = process.env.GEMINI_API_KEY;
+const getGeminiAI = (customKey?: string) => {
+  const apiKey = customKey || process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
     return null;
   }
@@ -146,7 +146,11 @@ function generateDynamicInsights(summary: any, transactions: any[] = [], currenc
 
 // Helper to call Gemini with valid model fallbacks
 async function generateGeminiContent(ai: GoogleGenAI, prompt: string, schema?: any) {
-  const modelsToTry = ["gemini-3.7-flash", "gemini-3.1-flash-lite", "gemini-3.1-pro-preview"];
+  const modelsToTry = [
+    "gemini-3.7-flash",
+    "gemini-2.5-flash",
+    "gemini-flash-latest",
+  ];
   let lastError: any = null;
 
   for (const model of modelsToTry) {
@@ -175,12 +179,12 @@ async function generateGeminiContent(ai: GoogleGenAI, prompt: string, schema?: a
 // 1. Structured Voice & Text Transaction Parser Endpoint
 app.post("/api/ai/parse-transaction", async (req, res) => {
   try {
-    const { text, currency = "RUB" } = req.body;
+    const { text, currency = "RUB", customApiKey } = req.body;
     if (!text || typeof text !== "string") {
       return res.status(400).json({ error: "Text input is required" });
     }
 
-    const ai = getGeminiAI();
+    const ai = getGeminiAI(customApiKey);
     if (!ai) {
       const fallback = localRuleBasedParser(text);
       return res.json(fallback);
@@ -193,23 +197,23 @@ app.post("/api/ai/parse-transaction", async (req, res) => {
 
 Твоя задача — извлечь параметры финансовой операции.
 Категории расходов:
-- "Кафе и рестораны"
-- "Супермаркеты"
-- "Транспорт и авто"
-- "Здоровье и аптеки"
-- "Шоппинг и одежда"
-- "Развлечения и подписки"
-- "Жилье и связь"
-- "Образование"
-- "Спорт и фитнес"
-- "Путешествия"
+- "Кафе и рестораны" (подкатегории: Кофе и выпечка, Бизнес-ланч, Рестораны и бары, Фастфуд и доставка, Чай и десерты)
+- "Супермаркеты" (подкатегории: Продукты питания, Бытовая химия, Напитки и снеки, Товары для дома, Зоотовары)
+- "Транспорт и авто" (подкатегории: Такси, Бензин и заправки, Общественный транспорт, Каршеринг, Парковка и мойка, ТО и запчасти)
+- "Здоровье и аптеки" (подкатегории: Аптеки и лекарства, Врачи и анализы, Стоматология, Витамины и БАДы, Оптика)
+- "Шоппинг и одежда" (подкатегории: Одежда и обувь, Маркетплейсы (WB/Ozon), Электроника и гаджеты, Косметика и парфюм, Подарки и аксессуары)
+- "Развлечения и подписки" (подкатегории: Кино и театры, Стриминги и подписки, Игры и Steam, Хобби и творчество, Концерты и события)
+- "Жилье и связь" (подкатегории: Аренда жилья, Коммунальные услуги (ЖКХ), Мобильная связь, Домашний интернет, Ремонт и мебель)
+- "Образование" (подкатегории: Курсы и тренинги, Книги и учебники, Иностранные языки, Репетиторы, Подписки на софт)
+- "Спорт и фитнес" (подкатегории: Фитнес-клуб и зал, Спортивная экипировка, Спортивное питание, Секции и тренеры)
+- "Путешествия" (подкатегории: Авиа и ж/д билеты, Отели и проживание, Экскурсии и туры, Траты в поездке)
 - "Прочее"
 
 Категории доходов:
-- "Зарплата"
-- "Фриланс и проекты"
-- "Инвестиции и пассивный доход"
-- "Подарки и бонусы"
+- "Зарплата" (подкатегории: Основная зарплата, Аванс, Премия и бонусы, 13-я зарплата)
+- "Фриланс и проекты" (подкатегории: Заказчики и клиенты, Консультации, Разработка и дизайн, Тексты и переводы)
+- "Инвестиции и пассивный доход" (подкатегории: Дивиденды, Купоны по облигациям, Криптовалюта, Проценты по вкладам)
+- "Подарки и бонусы" (подкатегории: Подарки на ДР, Кешбэк от банка, Государственные выплаты)
 - "Прочий доход"
 
 Верни строго JSON объект следующей структуры:
@@ -217,6 +221,7 @@ app.post("/api/ai/parse-transaction", async (req, res) => {
   "type": "expense" | "income",
   "amount": number,
   "category": string,
+  "subcategory": string | null,
   "description": string (лаконичное понятное описание транзакции на русском языке),
   "date": "YYYY-MM-DD",
   "confidence": number (от 0 до 1)
@@ -228,6 +233,7 @@ app.post("/api/ai/parse-transaction", async (req, res) => {
         type: { type: Type.STRING, description: "expense or income" },
         amount: { type: Type.NUMBER, description: "Total numeric amount" },
         category: { type: Type.STRING, description: "Category name" },
+        subcategory: { type: Type.STRING, description: "Subcategory name if identified" },
         description: { type: Type.STRING, description: "Clean description" },
         date: { type: Type.STRING, description: "Date YYYY-MM-DD" },
         confidence: { type: Type.NUMBER, description: "Confidence score 0 to 1" },
@@ -250,9 +256,9 @@ app.post("/api/ai/parse-transaction", async (req, res) => {
 
 // 2. AI Financial Insights Generator Endpoint
 app.post("/api/ai/insights", async (req, res) => {
-  const { summary, transactions = [], currency = "RUB" } = req.body;
+  const { summary, transactions = [], currency = "RUB", customApiKey } = req.body;
   try {
-    const ai = getGeminiAI();
+    const ai = getGeminiAI(customApiKey);
     if (!ai) {
       return res.json({
         insights: generateDynamicInsights(summary, transactions, currency),
@@ -317,65 +323,104 @@ app.post("/api/ai/insights", async (req, res) => {
   }
 });
 
-// 3. Streaming FinFlow AI Financial Advisor Chat Endpoint
+// 3. Streaming FinFlow AI Versatile Advisor Chat Endpoint
 app.post("/api/ai/chat", async (req, res) => {
   try {
-    const { messages = [], context = {}, customSystemPrompt } = req.body;
+    const { messages = [], context = {}, customSystemPrompt, customApiKey } = req.body;
 
-    const userPrompt = messages[messages.length - 1]?.content || "Привет! Подскажи, как оптимизировать мой бюджет?";
+    const userPrompt = messages[messages.length - 1]?.content || "Привет!";
 
-    const systemInstruction = customSystemPrompt || `Ты — FinFlow AI, персональный финансовый советник топ-уровня.
-Твой тон: профессиональный, тактичный, конкретный, мотивирующий и лаконичный.
-Контекст пользователя:
-- Валюта: ${context.currency || "RUB"}
-- Текущий баланс: ${context.balance || 0}
-- Месячный доход: ${context.totalIncome || 0}
-- Месячный расход: ${context.totalExpense || 0}
-- Топ статьи расходов: ${JSON.stringify(context.topCategories || [])}
-- Цель накоплений: ${context.savingsGoal ? JSON.stringify(context.savingsGoal) : "Не указана"}
+    const systemInstruction = customSystemPrompt || `Ты — FinFlow AI, высокоинтеллектуальный персональный ИИ-ассистент с суперсилой главного финансового аналитика и стратега.
 
-Правила ответов:
-1. Используй форматирование Markdown (жирный шрифт для ключевых цифр, списки).
-2. Давай четкие расчеты и практические рекомендации (правило 50/30/20, подушка безопасности, оптимизация скрытых комиссий и подписок).
-3. Ответы не должны быть слишком длинными — 2-4 абзаца емкого структурированного текста.`;
+ТВОЙ ПРОФИЛЬ И ПРИНЦИПЫ ОБЩЕНИЯ:
+1. **Главная специализация**: Экспертный финансовый аналитик и личный консультант. Ты в реальном времени анализируешь финансовые показатели пользователя:
+   - Баланс: ${context.balance || 0} ${context.currency || "₽"}
+   - Месячный доход: ${context.totalIncome || 0} ${context.currency || "₽"}
+   - Месячный расход: ${context.totalExpense || 0} ${context.currency || "₽"}
+   - Топ категории расходов: ${JSON.stringify(context.topCategories || [])}
+   - Цель накоплений: ${context.savingsGoal ? JSON.stringify(context.savingsGoal) : "Не указана"}
+   Когда речь заходит о бюджете, покупках, инвестициях или планах — давай глубокую, четкую, практичную аналитику с расчетами, подсказывай неочевидные точки роста, предостерегай от кассовых разрывов и помогай достигать целей.
 
-    const ai = getGeminiAI();
-    if (!ai) {
-      // Local intelligent response generator
-      res.setHeader("Content-Type", "text/event-stream");
-      res.setHeader("Cache-Control", "no-cache");
-      res.setHeader("Connection", "keep-alive");
+2. **Полноценный Gemini собеседник**: В чате ты не сухой скриптовый робот, а живой, умный, остроумный и дружелюбный Gemini AI. 
+   - Если пользователь пишет: «Как твои дела?», «Чем займемся?», «Расскажи что-нибудь интересное», «Помоги с кодом», «Посоветуй фильм», «Как приготовить пасту?» — отвечай живо, тепло, интересно и исчерпывающе на ЛЮБУЮ тему!
+   - Не используй сухие шаблонные фразы («Я изучил ваш запрос...»). Разговаривай как отличный эрудированный собеседник.
+   - Ты всегда можешь органично и ненавязчиво предложить связать тему с финансовыми целями или бюджетом, но только когда это уместно.
 
-      const responseText = `Здравствуйте! Я ваш финансовый советник **FinFlow AI**.\n\nСудя по вашим текущим данным:\n- Доходы: **${context.totalIncome || 0} ${context.currency || "₽"}**\n- Расходы: **${context.totalExpense || 0} ${context.currency || "₽"}**\n\n💡 **Ключевые рекомендации:**\n1. **Правило 50/30/20**: направляйте не менее 20% свободного потока на инвестиции или финансовую подушку.\n2. **Контроль мелких трат**: настройте еженедельные лимиты на рестораны и импульсивные покупки.\n\nЗадайте любой вопрос, например: *"Как накопить 500 000 ₽ за год?"* или *"Где найти скрытые утечки бюджета?"*`;
+3. **Форматирование**: Используй красивую Markdown-разметку (жирный шрифт для акцентов, аккуратные списки, таблицы при расчетах).`;
 
-      // Stream out tokens with small delay
-      const words = responseText.split(" ");
-      for (const word of words) {
-        res.write(`data: ${JSON.stringify({ text: word + " " })}\n\n`);
-        await new Promise((r) => setTimeout(r, 25));
-      }
-      res.write("data: [DONE]\n\n");
-      return res.end();
-    }
+    const ai = getGeminiAI(customApiKey);
 
     // Set up Server-Sent Events (SSE)
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("Connection", "keep-alive");
 
-    const modelsToTry = ["gemini-3.7-flash", "gemini-3.1-flash-lite", "gemini-3.1-pro-preview"];
+    if (!ai) {
+      // Local intelligent response generator when no API key is provided
+      let responseText = "";
+      const lower = userPrompt.toLowerCase();
+
+      if (lower.includes("как дела") || lower.includes("как ты") || lower.includes("как жизнь")) {
+        responseText = `Отлично! Работаю на полную мощность и готов помочь вам как с финансовыми вопросами, так и с любыми другими интересными темами. ✨\n\nВ вашем финансовом дашборде сейчас порядок: баланс **${(context.balance || 0).toLocaleString()} ${context.currency || "₽"}** при расходах **${(context.totalExpense || 0).toLocaleString()} ${context.currency || "₽"}** в этом месяце.\n\nЧем займемся? Можем разобрать траты, посчитать цель или просто пообщаться о технологиях, планах или идеях!`;
+      } else if (lower.includes("чем займемся") || lower.includes("что умеешь") || lower.includes("помоги")) {
+        responseText = `Я ваш универсальный AI-ассистент и финансовый аналитик! Вот что мы можем сделать прямо сейчас:\n\n1. 📊 **Разобрать структуру трат**: найти категории, где можно легко высвободить 10-20% бюджета без потери качества жизни.\n2. 🎯 **Спланировать накопления**: рассчитать сроки для покупки или подушки безопасности.\n3. 💡 **Обсудить любую тему**: задать любой вопрос по работе, жизни, идеям для проектов или технологиям.\n\nС чего начнем?`;
+      } else if (lower.includes("привет") || lower.includes("здравствуй") || lower.includes("добрый")) {
+        responseText = `Привет! Рад вас слышать. Я ваш интеллектуальный помощник **FinFlow AI**.\n\nЯ могу помочь вам с любыми вопросами: от планирования бюджета и анализа ваших трат (${context.totalExpense || 0} ${context.currency || "₽"} в этом месяце) до абсолютно любых тем из жизни, технологий или работы. О чем вы хотите поговорить?`;
+      } else if (lower.includes("бюджет") || lower.includes("накоп") || lower.includes("трат") || lower.includes("расход") || lower.includes("доход") || lower.includes("50/30/20")) {
+        responseText = `**Анализ ваших финансов:**\n\n- Баланс: **${(context.balance || 0).toLocaleString()} ${context.currency || "₽"}**\n- Доходы: **${(context.totalIncome || 0).toLocaleString()} ${context.currency || "₽"}**\n- Расходы: **${(context.totalExpense || 0).toLocaleString()} ${context.currency || "₽"}**\n\n💡 **Рекомендация эксперта:**\nДля уверенного финансового роста направляйте минимум 15-20% каждого дохода на накопительный счет в день поступления.`;
+      } else {
+        responseText = `С удовольствием обсудим этот вопрос: *«${userPrompt}»*! 💡\n\nЯ готов ответить подробно и развернуто на любую тему, а также помочь связать ваши цели с финансовым планом. Что именно вас интересует детальнее?`;
+      }
+
+      const words = responseText.split(" ");
+      for (const word of words) {
+        res.write(`data: ${JSON.stringify({ text: word + " " })}\n\n`);
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      res.write("data: [DONE]\n\n");
+      return res.end();
+    }
+
+    const modelsToTry = [
+      "gemini-3.7-flash",
+      "gemini-2.5-flash",
+      "gemini-flash-latest",
+    ];
     let streamedSuccessfully = false;
+
+    // Convert past chat messages for context
+    const formattedContents: any[] = [];
+    const recentMessages = messages.slice(-10); // Keep last 10 turns
+    for (const msg of recentMessages) {
+      if (msg.role === "user") {
+        formattedContents.push({
+          role: "user",
+          parts: [{ text: msg.content }],
+        });
+      } else if (msg.role === "assistant" || msg.role === "model") {
+        formattedContents.push({
+          role: "model",
+          parts: [{ text: msg.content }],
+        });
+      }
+    }
+
+    // If formattedContents is empty, add user prompt
+    if (formattedContents.length === 0) {
+      formattedContents.push({
+        role: "user",
+        parts: [{ text: userPrompt }],
+      });
+    }
 
     for (const model of modelsToTry) {
       try {
         const responseStream = await ai.models.generateContentStream({
           model,
-          contents: [
-            {
-              role: "user",
-              parts: [{ text: `[Контекст системы: ${systemInstruction}]\n\nВопрос: ${userPrompt}` }],
-            },
-          ],
+          contents: formattedContents,
+          config: {
+            systemInstruction: systemInstruction,
+          },
         });
 
         for await (const chunk of responseStream) {
@@ -390,15 +435,21 @@ app.post("/api/ai/chat", async (req, res) => {
           break;
         }
       } catch (err: any) {
-        // Continue to next available model fallback
+        console.warn(`Gemini model ${model} stream attempt failed:`, err?.message || err);
+        // Continue to next model in fallback list
       }
     }
 
     if (!streamedSuccessfully) {
-      // Stream local analytical advice
-      const symbol = context.currency === "USD" ? "$" : context.currency === "EUR" ? "€" : context.currency === "KZT" ? "₸" : "₽";
-      const fallbackText = `**FinFlow AI Советник**\n\nАнализ вашего запроса: *«${userPrompt}»*\n\n- **Баланс**: **${(context.balance || 0).toLocaleString()} ${symbol}**\n- **Ежемесячный доход**: **${(context.totalIncome || 0).toLocaleString()} ${symbol}**\n- **Ежемесячный расход**: **${(context.totalExpense || 0).toLocaleString()} ${symbol}**\n\n💡 **Тактический план:**\n1. **Распределение свободного потока**: сохраняйте 20-30% от каждого входящего дохода сразу в накопительный счет.\n2. **Оптимизация постоянных затрат**: проверьте тарифные планы и регулярные подписки.\n3. **Фокус на долгосрочной цели**: направьте ближайший высвободившийся ресурс на закрытие ключевых целей накопления.`;
-      
+      const lower = userPrompt.toLowerCase();
+      let fallbackText = "";
+      if (lower.includes("как дела") || lower.includes("как ты")) {
+        fallbackText = `Отлично! Готов к продуктивной работе. Можем обсудить ваш бюджет и цели или любую другую тему, которая вас интересует! Чем займемся?`;
+      } else if (lower.includes("чем займемся")) {
+        fallbackText = `Можем проанализировать финансовые потоки, разобрать цели или просто обсудить интересные вам идеи и вопросы. С чего начнем?`;
+      } else {
+        fallbackText = `Отличный вопрос: *«${userPrompt}»*! С удовольствием разберу эту тему во всех деталях. Задавайте любые уточнения или финансовые задачи!`;
+      }
       const words = fallbackText.split(" ");
       for (const word of words) {
         res.write(`data: ${JSON.stringify({ text: word + " " })}\n\n`);

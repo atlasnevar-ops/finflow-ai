@@ -22,12 +22,16 @@ export const ManualAddTab: React.FC<ManualAddTabProps> = ({
   const [amountStr, setAmountStr] = useState("0");
   const [allCategories] = useState<Category[]>(() => loadCategories());
   const [selectedCategory, setSelectedCategory] = useState<string>("Кафе и рестораны");
+  const [selectedSubcategory, setSelectedSubcategory] = useState<string>("");
+  const [customSubcategory, setCustomSubcategory] = useState("");
   const [description, setDescription] = useState("");
   const [date, setDate] = useState(new Date().toISOString().split("T")[0]);
   const [privateNote, setPrivateNote] = useState("");
   const [isEncrypted, setIsEncrypted] = useState(false);
 
   const categories = allCategories.filter((c) => c.type === type);
+  const currentCategoryObj = allCategories.find((c) => c.name === selectedCategory);
+  const availableSubcategories = currentCategoryObj?.subcategories || [];
 
   const handleDigit = (d: string) => {
     if (amountStr === "0" && d !== ".") {
@@ -58,11 +62,14 @@ export const ManualAddTab: React.FC<ManualAddTabProps> = ({
       colors: ["#00F2FE", "#6366F1", "#10B981"],
     });
 
+    const finalSubcategory = customSubcategory.trim() || selectedSubcategory || undefined;
+
     onAddTransaction({
       type,
       amount: numericAmount,
       category: selectedCategory,
-      description: description.trim() || selectedCategory,
+      subcategory: finalSubcategory,
+      description: description.trim() || finalSubcategory || selectedCategory,
       date,
       time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       source: "manual",
@@ -175,7 +182,11 @@ export const ManualAddTab: React.FC<ManualAddTabProps> = ({
               <button
                 key={cat.id}
                 type="button"
-                onClick={() => setSelectedCategory(cat.name)}
+                onClick={() => {
+                  setSelectedCategory(cat.name);
+                  setSelectedSubcategory("");
+                  setCustomSubcategory("");
+                }}
                 className={`p-2.5 rounded-2xl border text-center flex flex-col items-center gap-1.5 transition-all cursor-pointer ${
                   isSelected
                     ? "bg-slate-900 text-white dark:bg-white/[0.1] dark:border-white/30 dark:text-white shadow-sm"
@@ -196,6 +207,48 @@ export const ManualAddTab: React.FC<ManualAddTabProps> = ({
           })}
         </div>
       </div>
+
+      {/* Subcategories (Подкатегории) */}
+      {availableSubcategories.length > 0 && (
+        <div>
+          <label className="text-xs text-slate-700 dark:text-white/60 font-semibold mb-1.5 flex items-center justify-between">
+            <span>Подкатегория ({selectedCategory})</span>
+            {selectedSubcategory && (
+              <button
+                type="button"
+                onClick={() => setSelectedSubcategory("")}
+                className="text-[10px] text-cyan-600 dark:text-[#00F2FE] hover:underline cursor-pointer"
+              >
+                Сбросить
+              </button>
+            )}
+          </label>
+          <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto pr-1">
+            {availableSubcategories.map((sub) => {
+              const isSubSelected = selectedSubcategory === sub;
+              return (
+                <button
+                  key={sub}
+                  type="button"
+                  onClick={() => {
+                    setSelectedSubcategory(isSubSelected ? "" : sub);
+                    if (!description || availableSubcategories.includes(description)) {
+                      setDescription(isSubSelected ? "" : sub);
+                    }
+                  }}
+                  className={`px-2.5 py-1 rounded-xl text-[11px] font-medium transition-all cursor-pointer border ${
+                    isSubSelected
+                      ? "bg-cyan-500/20 text-cyan-700 dark:text-[#00F2FE] border-cyan-500/40 shadow-sm"
+                      : "bg-slate-100 dark:bg-white/[0.04] text-slate-700 dark:text-white/70 border-slate-200 dark:border-white/5 hover:bg-slate-200 dark:hover:bg-white/10"
+                  }`}
+                >
+                  {sub}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Description & Date */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

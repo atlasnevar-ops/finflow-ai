@@ -23,7 +23,11 @@ export async function* streamGeminiDirect(
     throw new Error("No Gemini client key configured");
   }
 
-  const models = ["gemini-3.7-flash", "gemini-3.1-flash-lite", "gemini-3.1-pro-preview"];
+  const models = [
+    "gemini-3.7-flash",
+    "gemini-2.5-flash",
+    "gemini-flash-latest",
+  ];
   let lastError: any = null;
 
   for (const model of models) {
