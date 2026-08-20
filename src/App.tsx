@@ -242,12 +242,14 @@ export function App() {
   const fetchInsights = useCallback(async () => {
     setIsInsightsLoading(true);
     try {
+      const customApiKey = localStorage.getItem("finflow_custom_gemini_key") || undefined;
       const res = await fetch("/api/ai/insights", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           transactions,
           currency: profile?.currency || "RUB",
+          customApiKey,
         }),
       });
       const data = await res.json();

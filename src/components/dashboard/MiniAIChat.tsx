@@ -3,6 +3,7 @@ import { Bot, Send, Sparkles, ChevronRight, Loader2 } from "lucide-react";
 import { ChatMessage } from "../../types";
 import { loadChatHistory, saveChatHistory } from "../../lib/storage";
 import { generateSmartFinancialAdvice } from "../../lib/advisorFallback";
+import { streamGeminiDirect, getClientGeminiAI } from "../../lib/geminiDirect";
 
 interface MiniAIChatProps {
   financialContext: any;
@@ -82,43 +83,62 @@ export const MiniAIChat: React.FC<MiniAIChatProps> = ({
     setInput("");
     setIsStreaming(true);
 
-    try {
-      const res = await fetch("/api/ai/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          messages: updatedMessages,
-          context: financialContext,
-        }),
-      });
+    let streamedContent = "";
+    const customApiKey = localStorage.getItem("finflow_custom_gemini_key") || undefined;
+    const systemPrompt = `Ты — FinFlow AI, высокоинтеллектуальный персональный финансовый ассистент и советник Gemini. Баланс: ${financialContext?.balance || 0} ${financialContext?.currency || "₽"}. Отвечай кратко, емко, по делу и живо.`;
 
-      if (!res.body) {
-        throw new Error("No stream");
+    try {
+      // 1. Try Direct client SDK if key is set
+      if (getClientGeminiAI(customApiKey)) {
+        try {
+          for await (const chunk of streamGeminiDirect(updatedMessages, systemPrompt, customApiKey)) {
+            streamedContent += chunk;
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantMsgId ? { ...m, content: streamedContent } : m))
+            );
+          }
+        } catch (directErr) {
+          console.warn("Direct MiniAI chat failed, trying server API:", directErr);
+        }
       }
 
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let streamedContent = "";
+      // 2. Try Server API if not yet streamed
+      if (!streamedContent.trim()) {
+        const res = await fetch("/api/ai/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            messages: updatedMessages,
+            context: financialContext,
+            customApiKey,
+          }),
+        });
 
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        const chunk = decoder.decode(value, { stream: true });
-        const lines = chunk.split("\n");
-        for (const line of lines) {
-          if (line.startsWith("data: ")) {
-            const dataStr = line.replace("data: ", "").trim();
-            if (dataStr === "[DONE]") break;
-            try {
-              const dataObj = JSON.parse(dataStr);
-              if (dataObj.text) {
-                streamedContent += dataObj.text;
-                setMessages((prev) =>
-                  prev.map((m) => (m.id === assistantMsgId ? { ...m, content: streamedContent } : m))
-                );
+        if (res.ok && res.body) {
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            const chunk = decoder.decode(value, { stream: true });
+            const lines = chunk.split("\n");
+            for (const line of lines) {
+              if (line.startsWith("data: ")) {
+                const dataStr = line.replace("data: ", "").trim();
+                if (dataStr === "[DONE]") break;
+                try {
+                  const dataObj = JSON.parse(dataStr);
+                  if (dataObj.text) {
+                    streamedContent += dataObj.text;
+                    setMessages((prev) =>
+                      prev.map((m) => (m.id === assistantMsgId ? { ...m, content: streamedContent } : m))
+                    );
+                  }
+                } catch {
+                  // ignore parse errors
+                }
               }
-            } catch {
-              // ignore parse errors
             }
           }
         }

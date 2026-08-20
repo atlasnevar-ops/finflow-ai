@@ -18,6 +18,7 @@ import { Transaction, TransactionType, Category } from "../../types";
 import { formatMoney } from "../../lib/currencies";
 import { loadCategories, saveCategories } from "../../lib/categories";
 import { parseTransactionFromText } from "../../lib/nlpParser";
+import { parseTransactionDirect } from "../../lib/geminiDirect";
 import confetti from "canvas-confetti";
 
 interface VoiceAddTabProps {
@@ -164,19 +165,32 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
 
     try {
       let parsedData: any = null;
+      const customApiKey = localStorage.getItem("finflow_custom_gemini_key") || undefined;
+      
+      // 1. Try Direct Gemini SDK on client first if key available
       try {
-        const res = await fetch("/api/ai/parse-transaction", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: cleanText, currency }),
-        });
-        if (res.ok) {
-          parsedData = await res.json();
-        }
+        parsedData = await parseTransactionDirect(cleanText, currency, customApiKey);
       } catch {
-        // Fallback silently if offline
+        // continue
       }
 
+      // 2. Try Server API if not parsed directly
+      if (!parsedData) {
+        try {
+          const res = await fetch("/api/ai/parse-transaction", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text: cleanText, currency, customApiKey }),
+          });
+          if (res.ok) {
+            parsedData = await res.json();
+          }
+        } catch {
+          // Fallback silently if offline
+        }
+      }
+
+      // 3. Fallback to smart rule-based parser
       if (!parsedData) {
         parsedData = parseTransactionFromText(cleanText, currency);
       }

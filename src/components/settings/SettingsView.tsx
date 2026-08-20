@@ -35,8 +35,12 @@ import {
   ChevronRight,
   QrCode,
   X,
+  Bot,
+  ExternalLink,
+  HelpCircle,
 } from "lucide-react";
 import confetti from "canvas-confetti";
+import { testGeminiApiKey } from "../../lib/geminiDirect";
 import { exportDataAsJSON, exportTransactionsAsCSV } from "../../lib/storage";
 import { PRESET_AVATARS } from "../../lib/avatars";
 import {
@@ -134,6 +138,59 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [selectedGateway, setSelectedGateway] = useState<"sbp" | "card" | "yookassa">("sbp");
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
   const [paymentSuccessNotice, setPaymentSuccessNotice] = useState<string | null>(null);
+
+  // Gemini AI API Key & Hosting Diagnostics State
+  const [customGeminiKey, setCustomGeminiKey] = useState<string>(
+    () => localStorage.getItem("finflow_custom_gemini_key") || ""
+  );
+  const [showKeyInput, setShowKeyInput] = useState(false);
+  const [isTestingApiKey, setIsTestingApiKey] = useState(false);
+  const [apiKeyTestResult, setApiKeyTestResult] = useState<{ success: boolean; message: string } | null>(null);
+  const [keySavedNotice, setKeySavedNotice] = useState(false);
+  const [serverAiStatus, setServerAiStatus] = useState<{ checked: boolean; aiReady: boolean } | null>(null);
+  const [showHostingInstructions, setShowHostingInstructions] = useState(false);
+
+  // Check server AI status on mount
+  useEffect(() => {
+    fetch("/api/health")
+      .then((res) => res.json())
+      .then((data) => {
+        setServerAiStatus({ checked: true, aiReady: Boolean(data?.aiReady) });
+      })
+      .catch(() => {
+        setServerAiStatus({ checked: true, aiReady: false });
+      });
+  }, []);
+
+  const handleSaveCustomApiKey = () => {
+    const cleanKey = customGeminiKey.trim();
+    if (cleanKey) {
+      localStorage.setItem("finflow_custom_gemini_key", cleanKey);
+    } else {
+      localStorage.removeItem("finflow_custom_gemini_key");
+    }
+    setKeySavedNotice(true);
+    setTimeout(() => setKeySavedNotice(false), 3000);
+  };
+
+  const handleTestApiKey = async () => {
+    const keyToTest = customGeminiKey.trim();
+    if (!keyToTest) {
+      setApiKeyTestResult({ success: false, message: "Введите ключ в поле перед тестированием." });
+      return;
+    }
+    setIsTestingApiKey(true);
+    setApiKeyTestResult(null);
+    try {
+      const result = await testGeminiApiKey(keyToTest);
+      setApiKeyTestResult(result);
+      if (result.success) {
+        localStorage.setItem("finflow_custom_gemini_key", keyToTest);
+      }
+    } finally {
+      setIsTestingApiKey(false);
+    }
+  };
 
   const priceMonthly = 490;
   const priceYearlyMonthlyEquiv = 390;
@@ -864,6 +921,173 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               >
                 Проверить
               </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 🧠 GEMINI AI & HOSTING CONFIGURATION CARD */}
+      <div
+        id="settings-ai-hosting-section"
+        className="p-6 rounded-3xl glass-card space-y-4 bg-white dark:bg-white/[0.035] border border-slate-200 dark:border-white/10 shadow-sm"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 rounded-xl bg-gradient-to-tr from-cyan-500/20 to-indigo-500/20 text-cyan-600 dark:text-[#00F2FE]">
+              <Bot size={20} />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Интеллект Gemini AI и работа на своем хостинге
+                </h3>
+                <span
+                  className={`text-[9px] font-extrabold px-2.5 py-0.5 rounded-full border ${
+                    customGeminiKey
+                      ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30"
+                      : serverAiStatus?.aiReady
+                      ? "bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 border-cyan-500/30"
+                      : "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30"
+                  }`}
+                >
+                  {customGeminiKey
+                    ? "★ СВОЙ API-КЛЮЧ АКТИВЕН"
+                    : serverAiStatus?.aiReady
+                    ? "✓ СЕРВЕР AI ПОДКЛЮЧЕН"
+                    : "⚠️ АВТОНОМНЫЙ РЕЖИМ (ТРЕБУЕТСЯ КЛЮЧ)"}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-white/60">
+                Голосовой AI-ввод, умный парсинг чеков и финансовый диалоговый советник
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowHostingInstructions(!showHostingInstructions)}
+            className="text-xs text-cyan-600 dark:text-cyan-400 hover:underline flex items-center gap-1 cursor-pointer"
+          >
+            <HelpCircle size={13} />
+            <span>{showHostingInstructions ? "Скрыть инструкцию" : "Инструкция для своего хостинга"}</span>
+          </button>
+        </div>
+
+        {/* Status Notice / Explanation */}
+        <div className="p-4 rounded-2xl bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/10 space-y-3">
+          <p className="text-xs text-slate-700 dark:text-white/80 leading-relaxed">
+            💡 <strong>Почему на личном хостинге нужен ключ?</strong> В режиме предварительного просмотра Google AI Studio ключ встроен в облако автоматически. При публикации приложения на ваш личный сервер или статический хостинг (Vercel, Render, Timeweb, VPS, GitHub Pages), нейросети требуется ваш бесплатный ключ <strong>Gemini API</strong>.
+          </p>
+
+          <div className="space-y-2">
+            <label className="text-xs font-bold text-slate-800 dark:text-white/90 flex items-center justify-between">
+              <span>Персональный ключ Gemini API:</span>
+              <a
+                href="https://aistudio.google.com/app/apikey"
+                target="_blank"
+                rel="noreferrer"
+                className="text-[11px] text-cyan-600 dark:text-[#00F2FE] hover:underline flex items-center gap-1"
+              >
+                <span>Получить бесплатный ключ в Google AI Studio</span>
+                <ExternalLink size={11} />
+              </a>
+            </label>
+
+            <div className="flex flex-col sm:flex-row items-center gap-2">
+              <div className="relative w-full">
+                <input
+                  type={showKeyInput ? "text" : "password"}
+                  value={customGeminiKey}
+                  onChange={(e) => {
+                    setCustomGeminiKey(e.target.value);
+                    setApiKeyTestResult(null);
+                  }}
+                  placeholder="Вставьте AIzaSy... (ключ сохраняется безопасно в вашем браузере)"
+                  className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-white dark:bg-white/[0.05] border border-slate-200 dark:border-white/10 text-xs font-mono text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-cyan-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowKeyInput(!showKeyInput)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-white transition cursor-pointer"
+                >
+                  {showKeyInput ? <EyeOff size={14} /> : <Eye size={14} />}
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
+                <button
+                  type="button"
+                  onClick={handleSaveCustomApiKey}
+                  className="flex-1 sm:flex-initial px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-black font-bold text-xs transition cursor-pointer active:scale-95 shadow-sm"
+                >
+                  {keySavedNotice ? "Сохранено!" : "Сохранить"}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleTestApiKey}
+                  disabled={isTestingApiKey || !customGeminiKey.trim()}
+                  className="flex-1 sm:flex-initial px-4 py-2.5 rounded-xl bg-slate-900 text-white dark:bg-white/10 dark:hover:bg-white/15 font-bold text-xs transition cursor-pointer active:scale-95 disabled:opacity-50 flex items-center justify-center gap-1.5"
+                >
+                  {isTestingApiKey ? (
+                    <>
+                      <RefreshCw size={13} className="animate-spin" />
+                      <span>Тест...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles size={13} className="text-amber-400" />
+                      <span>Проверить</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Test Result Message */}
+            {apiKeyTestResult && (
+              <div
+                className={`p-3 rounded-xl text-xs font-semibold flex items-center gap-2 animate-in fade-in ${
+                  apiKeyTestResult.success
+                    ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30"
+                    : "bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30"
+                }`}
+              >
+                {apiKeyTestResult.success ? (
+                  <CheckCircle2 size={15} className="text-emerald-500 shrink-0" />
+                ) : (
+                  <AlertTriangle size={15} className="text-rose-500 shrink-0" />
+                )}
+                <span>{apiKeyTestResult.message}</span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Collapsible Hosting Instructions */}
+        {showHostingInstructions && (
+          <div className="p-5 rounded-2xl bg-slate-900 text-white text-xs space-y-3.5 border border-white/10 animate-in fade-in">
+            <div className="flex items-center gap-2 font-bold text-cyan-400">
+              <Sparkles size={15} />
+              <span>Два способа развертывания на вашем хостинге:</span>
+            </div>
+
+            <div className="space-y-2.5 text-white/80 leading-relaxed">
+              <div className="p-3 rounded-xl bg-white/5 border border-white/10">
+                <p className="font-bold text-white mb-1">Способ 1. Полноценный Node.js сервер (VPS, Render, Docker, Timeweb Cloud):</p>
+                <ol className="list-decimal list-inside space-y-1 text-[11px] text-white/70">
+                  <li>Укажите переменную окружения в панели хостинга: <code className="bg-black/50 px-1.5 py-0.5 rounded text-amber-300 font-mono">GEMINI_API_KEY=ваш_ключ</code></li>
+                  <li>Соберите и запустите проект: <code className="bg-black/50 px-1.5 py-0.5 rounded text-cyan-300 font-mono">npm run build && npm start</code></li>
+                  <li>Все запросы к AI будут безопасно проксироваться через ваш сервер.</li>
+                </ol>
+              </div>
+
+              <div className="p-3 rounded-xl bg-white/5 border border-white/10">
+                <p className="font-bold text-white mb-1">Способ 2. Статический хостинг (Vercel, Netlify, GitHub Pages, Nginx):</p>
+                <p className="text-[11px] text-white/70">
+                  Достаточно вставить ваш бесплатный ключ Gemini API в поле выше. Он сохранится в браузере, и голосовой ввод вместе с умным чатом будут работать напрямую с официальными серверами Google Gemini без необходимости настраивать бэкенд!
+                </p>
+              </div>
             </div>
           </div>
         )}

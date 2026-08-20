@@ -165,10 +165,12 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
 
       let streamed = "";
 
+      const customApiKey = localStorage.getItem("finflow_custom_gemini_key") || undefined;
+
       // 1. Try Direct Gemini SDK on client if key is configured
-      if (getClientGeminiAI()) {
+      if (getClientGeminiAI(customApiKey)) {
         try {
-          for await (const chunk of streamGeminiDirect(query, systemInstruction)) {
+          for await (const chunk of streamGeminiDirect(updated, systemInstruction, customApiKey)) {
             streamed += chunk;
             setMessages((prev) => {
               const nextMsgs = prev.map((m) => (m.id === assistantMsgId ? { ...m, content: streamed } : m));
@@ -190,6 +192,7 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
             messages: updated,
             context: financialContext,
             customSystemPrompt: customPromptText,
+            customApiKey,
           }),
         });
 
