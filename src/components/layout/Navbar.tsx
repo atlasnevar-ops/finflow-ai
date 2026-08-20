@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { UserProfile, Transaction, Subscription, SavingsGoal } from "../../types";
-import { Eye, EyeOff, Bell, Sparkles, Shield, X, Sun, Moon, Settings } from "lucide-react";
+import { Eye, EyeOff, Bell, Sparkles, Shield, X, Sun, Moon, Settings, Crown } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { generateLiveNotifications, AppNotification } from "../../lib/notifications";
 
@@ -97,8 +97,23 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
         </button>
 
-        {/* Right Tools: Settings, Theme Switcher, Stealth, Notifications */}
+        {/* Right Tools: PRO Subscription, Settings, Theme Switcher, Stealth, Notifications */}
         <div className="flex items-center gap-2 sm:gap-3">
+          {/* PRO Subscription Quick Link */}
+          <button
+            id="navbar-subscription-btn"
+            onClick={onOpenSubscription}
+            title={isPro ? "Управление подпиской PRO" : "Оформить подписку FinFlow PRO"}
+            className={`px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer shadow-sm ${
+              isPro
+                ? "bg-gradient-to-r from-amber-400 to-amber-500 text-black border border-amber-300"
+                : "bg-amber-500/15 border border-amber-500/40 text-amber-600 dark:text-amber-300 hover:bg-amber-500/25"
+            }`}
+          >
+            <Crown size={14} className={isPro ? "" : "animate-pulse"} />
+            <span className="text-[11px] font-extrabold">{isPro ? "PRO" : "PRO -20%"}</span>
+          </button>
+
           {/* Settings Button */}
           <button
             id="navbar-settings-btn"

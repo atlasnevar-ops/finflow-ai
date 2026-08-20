@@ -2,7 +2,7 @@ import React, { useState, useMemo } from "react";
 import { Transaction } from "../../types";
 import { formatMoney } from "../../lib/currencies";
 import { getCategoryColor } from "../../lib/categories";
-import { TrendingDown, TrendingUp } from "lucide-react";
+import { TrendingDown, TrendingUp, Sliders } from "lucide-react";
 
 interface CategoryStat {
   name: string;
@@ -17,6 +17,7 @@ interface CategoryDonutChartProps {
   totalIncome: number;
   currency: string;
   stealth: boolean;
+  onOpenBudgets?: () => void;
 }
 
 export const CategoryDonutChart: React.FC<CategoryDonutChartProps> = ({
@@ -25,6 +26,7 @@ export const CategoryDonutChart: React.FC<CategoryDonutChartProps> = ({
   totalIncome,
   currency,
   stealth,
+  onOpenBudgets,
 }) => {
   const [chartType, setChartType] = useState<"expense" | "income">("expense");
   const [hoveredCategory, setHoveredCategory] = useState<CategoryStat | null>(null);
@@ -70,8 +72,21 @@ export const CategoryDonutChart: React.FC<CategoryDonutChartProps> = ({
           </span>
         </div>
 
-        {/* Expense / Income switcher */}
-        <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-white/[0.04] border border-slate-200 dark:border-white/10 w-fit">
+        {/* Actions & Switcher */}
+        <div className="flex items-center gap-2 flex-wrap">
+          {onOpenBudgets && (
+            <button
+              onClick={onOpenBudgets}
+              className="px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-700 dark:text-[#00F2FE] border border-cyan-500/30 transition cursor-pointer"
+              title="Настроить категории и лимиты расходов"
+            >
+              <Sliders size={13} />
+              <span>Лимиты и категории</span>
+            </button>
+          )}
+
+          {/* Expense / Income switcher */}
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-white/[0.04] border border-slate-200 dark:border-white/10 w-fit">
           <button
             onClick={() => {
               setChartType("expense");
@@ -102,6 +117,7 @@ export const CategoryDonutChart: React.FC<CategoryDonutChartProps> = ({
           </button>
         </div>
       </div>
+    </div>
 
       {activeTotal === 0 || items.length === 0 ? (
         <div className="py-12 text-center text-slate-400 dark:text-white/40 text-xs">

@@ -2,15 +2,18 @@ import React, { useState, useRef, useEffect } from "react";
 import { Bot, Send, Sparkles, ChevronRight, Loader2 } from "lucide-react";
 import { ChatMessage } from "../../types";
 import { loadChatHistory, saveChatHistory } from "../../lib/storage";
+import { generateSmartFinancialAdvice } from "../../lib/advisorFallback";
 
 interface MiniAIChatProps {
   financialContext: any;
   onOpenFullAdvisor: () => void;
+  userId?: string;
 }
 
 export const MiniAIChat: React.FC<MiniAIChatProps> = ({
   financialContext,
   onOpenFullAdvisor,
+  userId,
 }) => {
   const getInitialWelcome = (): ChatMessage => ({
     id: "m-welcome",
@@ -20,13 +23,22 @@ export const MiniAIChat: React.FC<MiniAIChatProps> = ({
   });
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
-    const saved = loadChatHistory();
+    const saved = loadChatHistory(userId);
     if (saved && saved.length > 0) return saved.slice(-6); // show latest messages
     return [getInitialWelcome()];
   });
+
+  useEffect(() => {
+    const saved = loadChatHistory(userId);
+    if (saved && saved.length > 0) {
+      setMessages(saved.slice(-6));
+    } else {
+      setMessages([getInitialWelcome()]);
+    }
+  }, [userId]);
   const [input, setInput] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const chatScrollRef = useRef<HTMLDivElement>(null);
 
   const quickChips = [
     "Где я могу сэкономить 10 000 ₽?",
@@ -34,13 +46,16 @@ export const MiniAIChat: React.FC<MiniAIChatProps> = ({
     "Сколько откладывать на подушку безопасности?",
   ];
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  const scrollToChatBottom = () => {
+    if (chatScrollRef.current) {
+      chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+    }
   };
 
   useEffect(() => {
-    scrollToBottom();
-  }, [messages, isStreaming]);
+    // Only scroll the internal chat container, never the whole page
+    scrollToChatBottom();
+  }, [messages.length, isStreaming]);
 
   const handleSendMessage = async (textToSend?: string) => {
     const query = textToSend || input;
@@ -61,7 +76,7 @@ export const MiniAIChat: React.FC<MiniAIChatProps> = ({
       timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     };
 
-    const allHistory = loadChatHistory();
+    const allHistory = loadChatHistory(userId);
     const updatedMessages = [...allHistory, userMsg];
     setMessages((prev) => [...prev, userMsg, assistantMsg]);
     setInput("");
@@ -109,6 +124,20 @@ export const MiniAIChat: React.FC<MiniAIChatProps> = ({
         }
       }
 
+      if (!streamedContent.trim()) {
+        const fallbackText = generateSmartFinancialAdvice(query, financialContext);
+        const words = fallbackText.split(" ");
+        let accumulated = "";
+        for (const word of words) {
+          accumulated += (accumulated ? " " : "") + word;
+          setMessages((prev) =>
+            prev.map((m) => (m.id === assistantMsgId ? { ...m, content: accumulated } : m))
+          );
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        streamedContent = fallbackText;
+      }
+
       // Save full chat history to localStorage
       const finalAssistant: ChatMessage = {
         id: assistantMsgId,
@@ -116,16 +145,26 @@ export const MiniAIChat: React.FC<MiniAIChatProps> = ({
         content: streamedContent,
         timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       };
-      saveChatHistory([...updatedMessages, finalAssistant]);
+      saveChatHistory([...updatedMessages, finalAssistant], userId);
     } catch (err) {
-      console.error("Chat error:", err);
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === assistantMsgId
-            ? { ...m, content: "Не удалось подключиться к AI серверу. Пожалуйста, попробуйте еще раз." }
-            : m
-        )
-      );
+      console.warn("Chat API error, using smart local advisor:", err);
+      const fallbackText = generateSmartFinancialAdvice(query, financialContext);
+      const words = fallbackText.split(" ");
+      let accumulated = "";
+      for (const word of words) {
+        accumulated += (accumulated ? " " : "") + word;
+        setMessages((prev) =>
+          prev.map((m) => (m.id === assistantMsgId ? { ...m, content: accumulated } : m))
+        );
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const finalAssistant: ChatMessage = {
+        id: assistantMsgId,
+        role: "assistant",
+        content: fallbackText,
+        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      };
+      saveChatHistory([...updatedMessages, finalAssistant], userId);
     } finally {
       setIsStreaming(false);
     }
@@ -158,7 +197,7 @@ export const MiniAIChat: React.FC<MiniAIChatProps> = ({
       </div>
 
       {/* Messages Scroll Area */}
-      <div className="max-h-56 overflow-y-auto space-y-3 pr-1">
+      <div ref={chatScrollRef} className="max-h-56 overflow-y-auto space-y-3 pr-1">
         {messages.map((msg) => {
           const isUser = msg.role === "user";
           return (
@@ -186,7 +225,6 @@ export const MiniAIChat: React.FC<MiniAIChatProps> = ({
             </div>
           );
         })}
-        <div ref={messagesEndRef} />
       </div>
 
       {/* Suggested Quick Question Chips */}

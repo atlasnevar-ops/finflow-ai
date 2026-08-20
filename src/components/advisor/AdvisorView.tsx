@@ -21,6 +21,7 @@ interface AdvisorViewProps {
   currency: string;
   initialPrompt?: string;
   onClearInitialPrompt?: () => void;
+  userId?: string;
 }
 
 export const AdvisorView: React.FC<AdvisorViewProps> = ({
@@ -28,6 +29,7 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
   currency,
   initialPrompt,
   onClearInitialPrompt,
+  userId,
 }) => {
   const getWelcomeMessage = (): ChatMessage => ({
     id: "adv-welcome",
@@ -51,10 +53,19 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
   });
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
-    const saved = loadChatHistory();
+    const saved = loadChatHistory(userId);
     if (saved && saved.length > 0) return saved;
     return [getWelcomeMessage()];
   });
+
+  useEffect(() => {
+    const saved = loadChatHistory(userId);
+    if (saved && saved.length > 0) {
+      setMessages(saved);
+    } else {
+      setMessages([getWelcomeMessage()]);
+    }
+  }, [userId]);
 
   const [input, setInput] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
@@ -90,9 +101,9 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
   // Persist messages whenever they change
   useEffect(() => {
     if (messages.length > 0) {
-      saveChatHistory(messages);
+      saveChatHistory(messages, userId);
     }
-  }, [messages]);
+  }, [messages, userId]);
 
   const streamFallbackResponse = async (assistantMsgId: string, query: string) => {
     const adviceText = generateSmartFinancialAdvice(query, {
@@ -105,7 +116,7 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
       accumulated += (accumulated ? " " : "") + word;
       setMessages((prev) => {
         const nextMsgs = prev.map((m) => (m.id === assistantMsgId ? { ...m, content: accumulated } : m));
-        saveChatHistory(nextMsgs);
+        saveChatHistory(nextMsgs, userId);
         return nextMsgs;
       });
       await new Promise((r) => setTimeout(r, 20));
@@ -161,7 +172,7 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
             streamed += chunk;
             setMessages((prev) => {
               const nextMsgs = prev.map((m) => (m.id === assistantMsgId ? { ...m, content: streamed } : m));
-              saveChatHistory(nextMsgs);
+              saveChatHistory(nextMsgs, userId);
               return nextMsgs;
             });
           }
@@ -201,7 +212,7 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
                     streamed += obj.text;
                     setMessages((prev) => {
                       const nextMsgs = prev.map((m) => (m.id === assistantMsgId ? { ...m, content: streamed } : m));
-                      saveChatHistory(nextMsgs);
+                      saveChatHistory(nextMsgs, userId);
                       return nextMsgs;
                     });
                   }
@@ -237,10 +248,10 @@ export const AdvisorView: React.FC<AdvisorViewProps> = ({
   }, [initialPrompt]);
 
   const confirmClearHistory = () => {
-    clearChatHistory();
+    clearChatHistory(userId);
     const fresh = [getWelcomeMessage()];
     setMessages(fresh);
-    saveChatHistory(fresh);
+    saveChatHistory(fresh, userId);
     setShowClearConfirm(false);
   };
 

@@ -22,6 +22,7 @@ interface DashboardViewProps {
   onOpenFullAdvisor: () => void;
   onDeleteTransaction: (id: string) => void;
   onInsightAction: (prompt: string) => void;
+  onOpenBudgets?: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -38,6 +39,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenFullAdvisor,
   onDeleteTransaction,
   onInsightAction,
+  onOpenBudgets,
 }) => {
   const [currentPeriod, setCurrentPeriod] = useState<PeriodFilter>("month");
 
@@ -141,6 +143,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         totalIncome={totalIncome}
         currency={currency}
         stealth={stealth}
+        onOpenBudgets={onOpenBudgets}
       />
 
       {/* 3. Блок "Последние операции" (после структуры доходов/расходов) */}
@@ -165,6 +168,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <MiniAIChat
         financialContext={financialContext}
         onOpenFullAdvisor={onOpenFullAdvisor}
+        userId={profile.email || "user"}
       />
     </div>
   );

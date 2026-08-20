@@ -150,10 +150,11 @@ export const saveStealthMode = (stealth: boolean) => {
   localStorage.setItem(STORAGE_KEYS.STEALTH, stealth ? "true" : "false");
 };
 
-export const loadChatHistory = (): ChatMessage[] => {
+export const loadChatHistory = (userId?: string): ChatMessage[] => {
   if (typeof window === "undefined") return [];
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.CHAT_HISTORY);
+    const key = userId ? `finflow_ai_chat_user_${userId}` : STORAGE_KEYS.CHAT_HISTORY;
+    const raw = localStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -162,18 +163,32 @@ export const loadChatHistory = (): ChatMessage[] => {
   }
 };
 
-export const saveChatHistory = (messages: ChatMessage[]) => {
+export const saveChatHistory = (messages: ChatMessage[], userId?: string) => {
   if (typeof window === "undefined") return;
   try {
-    localStorage.setItem(STORAGE_KEYS.CHAT_HISTORY, JSON.stringify(messages || []));
+    const key = userId ? `finflow_ai_chat_user_${userId}` : STORAGE_KEYS.CHAT_HISTORY;
+    localStorage.setItem(key, JSON.stringify(messages || []));
   } catch (e) {
     console.error("Failed to save chat history:", e);
   }
 };
 
-export const clearChatHistory = () => {
+export const clearChatHistory = (userId?: string) => {
   if (typeof window === "undefined") return;
-  localStorage.removeItem(STORAGE_KEYS.CHAT_HISTORY);
+  const key = userId ? `finflow_ai_chat_user_${userId}` : STORAGE_KEYS.CHAT_HISTORY;
+  localStorage.removeItem(key);
+};
+
+export const clearUserSessionData = () => {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.removeItem(STORAGE_KEYS.TRANSACTIONS);
+    localStorage.removeItem(STORAGE_KEYS.GOALS);
+    localStorage.removeItem(STORAGE_KEYS.SUBSCRIPTIONS);
+    localStorage.removeItem(STORAGE_KEYS.CHAT_HISTORY);
+  } catch (e) {
+    console.error("Failed to clear session data:", e);
+  }
 };
 
 export const wipeAllData = () => {

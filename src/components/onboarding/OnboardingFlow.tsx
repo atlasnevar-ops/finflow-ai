@@ -1,8 +1,17 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { UserProfile, SavingsGoal } from "../../types";
 import { SUPPORTED_CURRENCIES } from "../../lib/currencies";
 import { PRESET_AVATARS } from "../../lib/avatars";
-import { signInWithGoogle, signInWithEmail, signUpWithEmail } from "../../lib/firebase";
+import {
+  signInWithGoogle,
+  signInWithEmail,
+  signUpWithEmail,
+  sendVerificationEmail,
+  reloadCurrentUser,
+  isValidEmailFormat,
+  getFriendlyAuthErrorMessage,
+  auth,
+} from "../../lib/firebase";
 import {
   Sparkles,
   ArrowRight,
@@ -19,6 +28,8 @@ import {
   Cloud,
   KeyRound,
   AlertCircle,
+  RefreshCw,
+  Send,
 } from "lucide-react";
 import confetti from "canvas-confetti";
 
@@ -38,6 +49,13 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
   const [isLoginMode, setIsLoginMode] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
+  // Email Verification Screen state
+  const [showEmailVerificationScreen, setShowEmailVerificationScreen] = useState(false);
+  const [isCheckingVerification, setIsCheckingVerification] = useState(false);
+  const [isResendingEmail, setIsResendingEmail] = useState(false);
+  const [verificationFeedback, setVerificationFeedback] = useState<string | null>(null);
+  const [resendCooldown, setResendCooldown] = useState(0);
+
   // Step 1: User Profile & Credentials
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -51,6 +69,14 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
   // Step 3: Savings Goal
   const [goalTitle, setGoalTitle] = useState("Финансовая подушка безопасности");
   const [goalAmount, setGoalAmount] = useState(300000);
+
+  useEffect(() => {
+    let timer: any;
+    if (resendCooldown > 0) {
+      timer = setTimeout(() => setResendCooldown((prev) => prev - 1), 1000);
+    }
+    return () => clearTimeout(timer);
+  }, [resendCooldown]);
 
   const handleGoogleSignIn = async () => {
     setIsGoogleLoading(true);
@@ -75,11 +101,18 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
 
   const handleEmailAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email.trim() || !password.trim()) {
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanPassword = password.trim();
+
+    if (!cleanEmail || !cleanPassword) {
       setAuthError("Заполните Email и пароль");
       return;
     }
-    if (password.length < 6) {
+    if (!isValidEmailFormat(cleanEmail)) {
+      setAuthError("Некорректный формат Email (например, name@mail.ru или user@yandex.ru)");
+      return;
+    }
+    if (cleanPassword.length < 6) {
       setAuthError("Пароль должен содержать не менее 6 символов");
       return;
     }
@@ -89,31 +122,69 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
 
     try {
       if (isLoginMode) {
-        const user = await signInWithEmail(email, password);
+        const user = await signInWithEmail(cleanEmail, cleanPassword);
         if (user) {
-          setName(user.displayName || email.split("@")[0]);
-          setEmail(user.email || email);
+          setName(user.displayName || cleanEmail.split("@")[0]);
+          setEmail(user.email || cleanEmail);
           setStep(2);
         }
       } else {
-        const user = await signUpWithEmail(email, password, name.trim() || "Пользователь");
+        const user = await signUpWithEmail(cleanEmail, cleanPassword, name.trim() || "Пользователь");
         if (user) {
           setName(user.displayName || name.trim() || "Пользователь");
-          setEmail(user.email || email);
-          setStep(2);
+          setEmail(user.email || cleanEmail);
+
+          // Trigger email verification automatically
+          try {
+            await sendVerificationEmail(user);
+          } catch (vErr) {
+            console.warn("Auto verification email issue:", vErr);
+          }
+
+          setShowEmailVerificationScreen(true);
         }
       }
     } catch (err: any) {
-      console.error("Email Auth error", err);
-      if (err?.code === "auth/email-already-in-use") {
-        setAuthError("Этот Email уже зарегистрирован. Переключитесь на «Войти в аккаунт».");
-      } else if (err?.code === "auth/wrong-password" || err?.code === "auth/user-not-found" || err?.code === "auth/invalid-credential") {
-        setAuthError("Неверный логин или пароль");
-      } else {
-        setAuthError(err?.message || "Ошибка авторизации. Проверьте данные.");
-      }
+      setAuthError(getFriendlyAuthErrorMessage(err));
     } finally {
       setIsEmailAuthLoading(false);
+    }
+  };
+
+  const handleCheckEmailVerification = async () => {
+    setIsCheckingVerification(true);
+    setVerificationFeedback(null);
+    try {
+      const user = await reloadCurrentUser();
+      if (user?.emailVerified) {
+        triggerConfetti();
+        setVerificationFeedback("✅ Email успешно подтвержден! Переходим к настройке капитала.");
+        setTimeout(() => {
+          setShowEmailVerificationScreen(false);
+          setStep(2);
+        }, 1200);
+      } else {
+        setVerificationFeedback("⏳ Почта пока не подтверждена. Перейдите по ссылке в письме и нажмите проверить снова.");
+      }
+    } catch (err: any) {
+      setVerificationFeedback("Ошибка при проверке статуса. Попробуйте еще раз.");
+    } finally {
+      setIsCheckingVerification(false);
+    }
+  };
+
+  const handleResendVerificationEmail = async () => {
+    if (resendCooldown > 0 || !auth.currentUser) return;
+    setIsResendingEmail(true);
+    setVerificationFeedback(null);
+    try {
+      await sendVerificationEmail(auth.currentUser);
+      setResendCooldown(60);
+      setVerificationFeedback(`📧 Новая ссылка отправлена на ${email}. Проверьте папку «Входящие» или «Спам».`);
+    } catch (err: any) {
+      setVerificationFeedback(getFriendlyAuthErrorMessage(err));
+    } finally {
+      setIsResendingEmail(false);
     }
   };
 
@@ -187,8 +258,106 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
           <span className="text-xs text-white/50 font-mono font-bold">Шаг {step} из 3</span>
         </div>
 
-        {/* STEP 1: Registration / Profile */}
-        {step === 1 && (
+        {/* STEP 1: Registration / Profile OR Email Verification */}
+        {step === 1 && showEmailVerificationScreen && (
+          <div className="space-y-4 animate-in fade-in zoom-in-95">
+            <div className="w-12 h-12 rounded-2xl bg-[#00F2FE]/10 border border-[#00F2FE]/30 flex items-center justify-center text-[#00F2FE] shadow-[0_0_20px_rgba(0,242,254,0.2)]">
+              <Mail size={24} />
+            </div>
+
+            <div>
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#00F2FE]/10 border border-[#00F2FE]/20 text-[#00F2FE] text-[11px] font-bold mb-2">
+                <Shield size={12} />
+                <span>Подтверждение владения почтой</span>
+              </div>
+              <h2 className="text-2xl font-extrabold text-white">Проверьте вашу почту</h2>
+              <p className="text-xs text-white/60 mt-1">
+                Мы отправили письмо с ссылкой активации на адрес:
+              </p>
+              <div className="mt-2 p-2.5 rounded-xl bg-white/[0.05] border border-white/10 font-mono text-xs font-bold text-[#00F2FE] flex items-center gap-2">
+                <Mail size={14} className="shrink-0" />
+                <span className="truncate">{email}</span>
+              </div>
+            </div>
+
+            {verificationFeedback && (
+              <div className={`p-3 rounded-xl border text-xs font-semibold flex items-start gap-2 ${
+                verificationFeedback.startsWith("✅")
+                  ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-400"
+                  : "bg-amber-500/15 border-amber-500/30 text-amber-300"
+              }`}>
+                <AlertCircle size={16} className="shrink-0 mt-0.5" />
+                <span>{verificationFeedback}</span>
+              </div>
+            )}
+
+            <div className="space-y-2.5 pt-2">
+              {/* Main Check Button */}
+              <button
+                type="button"
+                onClick={handleCheckEmailVerification}
+                disabled={isCheckingVerification}
+                className="w-full py-3.5 rounded-2xl font-bold text-sm bg-gradient-to-r from-[#00F2FE] to-[#6366F1] text-black flex items-center justify-center gap-2 hover:opacity-95 active:scale-95 transition cursor-pointer shadow-lg"
+              >
+                {isCheckingVerification ? (
+                  <>
+                    <RefreshCw size={16} className="animate-spin" />
+                    <span>Проверяем статус в облаке...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 size={16} />
+                    <span>Я подтвердил почту (Проверить)</span>
+                  </>
+                )}
+              </button>
+
+              {/* Resend Link Button */}
+              <button
+                type="button"
+                onClick={handleResendVerificationEmail}
+                disabled={isResendingEmail || resendCooldown > 0}
+                className="w-full py-2.5 rounded-2xl font-semibold text-xs bg-white/[0.06] border border-white/10 text-white/80 hover:text-white hover:bg-white/10 transition cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                <Send size={14} />
+                <span>
+                  {resendCooldown > 0
+                    ? `Отправить повторно (${resendCooldown}с)`
+                    : isResendingEmail
+                    ? "Отправка..."
+                    : "Отправить ссылку повторно"}
+                </span>
+              </button>
+
+              <div className="flex items-center justify-between pt-2 border-t border-white/10">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowEmailVerificationScreen(false);
+                    setAuthError(null);
+                  }}
+                  className="text-xs text-white/50 hover:text-white transition cursor-pointer"
+                >
+                  Изменить Email
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowEmailVerificationScreen(false);
+                    setStep(2);
+                  }}
+                  className="text-xs text-[#00F2FE] hover:underline font-semibold cursor-pointer"
+                >
+                  Продолжить настройку →
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* STEP 1: Registration / Profile Form */}
+        {step === 1 && !showEmailVerificationScreen && (
           <div>
             <div className="w-12 h-12 rounded-2xl bg-[#00F2FE]/10 border border-[#00F2FE]/30 flex items-center justify-center text-[#00F2FE] mb-4">
               <User size={24} />
@@ -272,24 +441,27 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
                   </div>
 
                   <div>
-                    <label className="text-xs text-white/70 font-semibold mb-2 block">
+                    <label className="text-xs text-white/70 font-semibold mb-1 block">
                       Выберите аватар профиля
                     </label>
-                    <div className="flex gap-2.5 overflow-x-auto pb-2">
-                      {PRESET_AVATARS.map((avatar, idx) => (
-                        <button
-                          key={idx}
-                          type="button"
-                          onClick={() => setSelectedAvatar(avatar)}
-                          className={`relative w-12 h-12 rounded-full overflow-hidden shrink-0 border-2 transition cursor-pointer ${
-                            selectedAvatar === avatar
-                              ? "border-[#00F2FE] scale-105 shadow-[0_0_12px_#00F2FE]"
-                              : "border-white/15 opacity-60 hover:opacity-100"
-                          }`}
-                        >
-                          <img src={avatar} alt="Avatar" className="w-full h-full object-cover" />
-                        </button>
-                      ))}
+                    <div className="flex items-center gap-3 overflow-x-auto py-3 px-1.5">
+                      {PRESET_AVATARS.map((avatar, idx) => {
+                        const isSelected = selectedAvatar === avatar;
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => setSelectedAvatar(avatar)}
+                            className={`relative w-12 h-12 rounded-full overflow-hidden shrink-0 transition-all cursor-pointer ${
+                              isSelected
+                                ? "ring-2 ring-[#00F2FE] ring-offset-2 ring-offset-[#0c1017] scale-105 shadow-[0_0_15px_rgba(0,242,254,0.4)]"
+                                : "border border-white/20 opacity-60 hover:opacity-100 hover:scale-102"
+                            }`}
+                          >
+                            <img src={avatar} alt="Avatar" className="w-full h-full object-cover rounded-full" />
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 

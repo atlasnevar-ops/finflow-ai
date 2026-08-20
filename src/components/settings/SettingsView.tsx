@@ -30,7 +30,13 @@ import {
   CloudCheck,
   RefreshCw,
   LogOut,
+  Crown,
+  CreditCard,
+  ChevronRight,
+  QrCode,
+  X,
 } from "lucide-react";
+import confetti from "canvas-confetti";
 import { exportDataAsJSON, exportTransactionsAsCSV } from "../../lib/storage";
 import { PRESET_AVATARS } from "../../lib/avatars";
 import {
@@ -39,8 +45,12 @@ import {
   signInWithEmail,
   signUpWithEmail,
   signOutUser,
+  sendVerificationEmail,
+  reloadCurrentUser,
   bulkUploadTransactions,
   syncUserProfileToCloud,
+  isValidEmailFormat,
+  getFriendlyAuthErrorMessage,
 } from "../../lib/firebase";
 import {
   loadNotificationSettings,
@@ -61,6 +71,7 @@ interface SettingsViewProps {
   onWipeData: () => void;
   onRestoreData: (jsonStr: string) => void;
   onOpenAdmin?: () => void;
+  onOpenSubscription?: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -72,6 +83,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onWipeData,
   onRestoreData,
   onOpenAdmin,
+  onOpenSubscription,
 }) => {
   const [name, setName] = useState(profile.name || "Фёдор");
   const [email, setEmail] = useState(profile.email || "atlas.nevar@gmail.com");
@@ -112,11 +124,86 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [browserPermission, setBrowserPermission] = useState<NotificationPermission>(getNotificationPermission());
   const [testNotifSuccess, setTestNotifSuccess] = useState(false);
 
+  // Email verification in settings
+  const [isVerifyingEmail, setIsVerifyingEmail] = useState(false);
+  const [emailVerificationMsg, setEmailVerificationMsg] = useState<string | null>(null);
+
+  // PRO Subscription In-Settings Checkout
+  const [showProCheckoutModal, setShowProCheckoutModal] = useState(false);
+  const [selectedBillingCycle, setSelectedBillingCycle] = useState<"yearly" | "monthly">("yearly");
+  const [selectedGateway, setSelectedGateway] = useState<"sbp" | "card" | "yookassa">("sbp");
+  const [isProcessingPayment, setIsProcessingPayment] = useState(false);
+  const [paymentSuccessNotice, setPaymentSuccessNotice] = useState<string | null>(null);
+
+  const priceMonthly = 490;
+  const priceYearlyMonthlyEquiv = 390;
+
+  const handleProcessProPayment = async () => {
+    setIsProcessingPayment(true);
+    setPaymentSuccessNotice(null);
+    try {
+      await new Promise((r) => setTimeout(r, 1200));
+
+      confetti({
+        particleCount: 110,
+        spread: 90,
+        origin: { y: 0.5 },
+        colors: ["#FFD700", "#00F2FE", "#6366F1", "#10B981"],
+      });
+
+      onUpdateProfile({ isPro: true });
+      if (firebaseUser) {
+        syncUserProfileToCloud(firebaseUser.uid, {
+          ...profile,
+          isPro: true,
+        });
+      }
+
+      setShowProCheckoutModal(false);
+      setPaymentSuccessNotice("🎉 Тариф FinFlow PRO успешно активирован! Все безлимитные функции и AI-советник разблокированы.");
+      setTimeout(() => setPaymentSuccessNotice(null), 7000);
+    } finally {
+      setIsProcessingPayment(false);
+    }
+  };
+
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setBrowserPermission(getNotificationPermission());
   }, []);
+
+  const handleSendVerificationInSettings = async () => {
+    if (!firebaseUser) return;
+    setIsVerifyingEmail(true);
+    setEmailVerificationMsg(null);
+    try {
+      await sendVerificationEmail(firebaseUser);
+      setEmailVerificationMsg(`📧 Письмо со ссылкой отправлено на ${firebaseUser.email}. Проверьте почту!`);
+    } catch (err: any) {
+      setEmailVerificationMsg(getFriendlyAuthErrorMessage(err));
+    } finally {
+      setIsVerifyingEmail(false);
+    }
+  };
+
+  const handleCheckVerificationInSettings = async () => {
+    setIsVerifyingEmail(true);
+    setEmailVerificationMsg(null);
+    try {
+      const refreshed = await reloadCurrentUser();
+      setFirebaseUser(refreshed);
+      if (refreshed?.emailVerified) {
+        setEmailVerificationMsg("✅ Почта успешно подтверждена!");
+      } else {
+        setEmailVerificationMsg("⏳ Почта пока не подтверждена. Перейдите по ссылке в письме.");
+      }
+    } catch (err: any) {
+      setEmailVerificationMsg("Не удалось проверить статус. Попробуйте еще раз.");
+    } finally {
+      setIsVerifyingEmail(false);
+    }
+  };
 
   const handleSaveProfile = () => {
     onUpdateProfile({
@@ -244,11 +331,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleEmailAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!authEmailInput.trim() || !authPasswordInput.trim()) {
+    const cleanEmail = authEmailInput.trim().toLowerCase();
+    const cleanPassword = authPasswordInput.trim();
+
+    if (!cleanEmail || !cleanPassword) {
       setAuthModalError("Введите Email и пароль");
       return;
     }
-    if (authPasswordInput.length < 6) {
+    if (!isValidEmailFormat(cleanEmail)) {
+      setAuthModalError("Некорректный формат Email (например, name@mail.ru или user@yandex.ru)");
+      return;
+    }
+    if (cleanPassword.length < 6) {
       setAuthModalError("Пароль должен содержать не менее 6 символов");
       return;
     }
@@ -258,7 +352,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
     try {
       if (emailAuthMode === "login") {
-        const user = await signInWithEmail(authEmailInput, authPasswordInput);
+        const user = await signInWithEmail(cleanEmail, cleanPassword);
         if (user) {
           setShowEmailAuthModal(false);
           setAuthEmailInput("");
@@ -269,11 +363,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         }
       } else {
         const user = await signUpWithEmail(
-          authEmailInput,
-          authPasswordInput,
+          cleanEmail,
+          cleanPassword,
           authNameInput.trim() || name
         );
         if (user) {
+          try {
+            await sendVerificationEmail(user);
+            setEmailVerificationMsg(`📧 Письмо со ссылкой для подтверждения отправлено на ${user.email}.`);
+          } catch (vErr) {
+            console.warn("Failed to auto send verification email", vErr);
+          }
+
           setShowEmailAuthModal(false);
           setAuthEmailInput("");
           setAuthPasswordInput("");
@@ -287,18 +388,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         }
       }
     } catch (err: any) {
-      console.error("Email Auth Error", err);
-      if (err?.code === "auth/email-already-in-use") {
-        setAuthModalError("Этот Email уже зарегистрирован. Выберите «Войти в аккаунт».");
-      } else if (
-        err?.code === "auth/wrong-password" ||
-        err?.code === "auth/user-not-found" ||
-        err?.code === "auth/invalid-credential"
-      ) {
-        setAuthModalError("Неверный логин или пароль");
-      } else {
-        setAuthModalError(err?.message || "Ошибка авторизации. Проверьте данные.");
-      }
+      setAuthModalError(getFriendlyAuthErrorMessage(err));
     } finally {
       setIsAuthSubmitting(false);
     }
@@ -322,6 +412,306 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Payment Success Alert */}
+      {paymentSuccessNotice && (
+        <div className="p-4 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-xs font-bold flex items-center gap-3 animate-in fade-in zoom-in-95 shadow-lg">
+          <Sparkles size={20} className="shrink-0 text-amber-400" />
+          <span>{paymentSuccessNotice}</span>
+        </div>
+      )}
+
+      {/* 👑 PRO SUBSCRIPTION CARD (AT THE VERY BEGINNING) */}
+      <div
+        id="settings-subscription-section"
+        className={`p-6 rounded-3xl relative overflow-hidden transition-all shadow-md ${
+          profile.isPro
+            ? "bg-gradient-to-br from-amber-500/10 via-amber-600/5 to-slate-900/40 border-2 border-amber-500/40"
+            : "bg-gradient-to-br from-slate-900 via-[#0d121f] to-[#07090E] border-2 border-amber-400/50 shadow-[0_0_30px_rgba(251,191,36,0.15)]"
+        }`}
+      >
+        {/* Decorative ambient glow */}
+        <div className="absolute -right-12 -top-12 w-48 h-48 bg-amber-500/15 rounded-full blur-3xl pointer-events-none" />
+
+        <div className="relative z-10 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="p-2.5 rounded-2xl bg-gradient-to-tr from-amber-400 to-amber-600 text-black shadow-md">
+                <Crown size={22} className="animate-pulse" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-base sm:text-lg font-extrabold text-white flex items-center gap-1.5">
+                    Подписка FinFlow PRO
+                  </h3>
+                  <span
+                    className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full border ${
+                      profile.isPro
+                        ? "bg-amber-400 text-black border-amber-300 shadow-sm"
+                        : "bg-amber-400/20 text-amber-300 border-amber-400/40"
+                    }`}
+                  >
+                    {profile.isPro ? "★ PRO АКТИВЕН" : "СКИДКА -20%"}
+                  </span>
+                </div>
+                <p className="text-xs text-white/70">
+                  {profile.isPro
+                    ? "Все премиальные функции, AI-советник и биометрия активны"
+                    : "Безлимитный голосовой AI-ввод, персональный советник Gemini и биометрия"}
+                </p>
+              </div>
+            </div>
+
+            {profile.isPro ? (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowProCheckoutModal(true)}
+                  className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs font-bold transition cursor-pointer flex items-center gap-1.5 active:scale-95"
+                >
+                  <Sparkles size={14} className="text-amber-400" />
+                  <span>Продлить</span>
+                </button>
+                {onOpenSubscription && (
+                  <button
+                    type="button"
+                    onClick={onOpenSubscription}
+                    className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-bold transition cursor-pointer flex items-center gap-1 active:scale-95"
+                  >
+                    <span>Тарифы</span>
+                    <ChevronRight size={14} />
+                  </button>
+                )}
+              </div>
+            ) : null}
+          </div>
+
+          {/* Features Grid */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 text-xs text-white/90 border-t border-white/10">
+            <div className="flex items-center gap-2">
+              <div className="p-1 rounded-full bg-emerald-500/20 text-emerald-400 shrink-0">
+                <Check size={12} />
+              </div>
+              <span><strong>Безлимитный Voice AI</strong> парсер чеков и голоса</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="p-1 rounded-full bg-emerald-500/20 text-emerald-400 shrink-0">
+                <Check size={12} />
+              </div>
+              <span><strong>AI-Советник Gemini</strong> без дневных ограничений</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="p-1 rounded-full bg-emerald-500/20 text-emerald-400 shrink-0">
+                <Check size={12} />
+              </div>
+              <span><strong>Face ID / Touch ID</strong> и автоблокировка через 2 мин</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="p-1 rounded-full bg-emerald-500/20 text-emerald-400 shrink-0">
+                <Check size={12} />
+              </div>
+              <span><strong>Мультивалютный учет</strong> и E2E шифрование</span>
+            </div>
+          </div>
+
+          {/* Action Row for Non-PRO users */}
+          {!profile.isPro && (
+            <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-white/10">
+              <div className="flex items-baseline gap-2">
+                <span className="text-2xl font-extrabold text-white font-mono">390 ₽</span>
+                <span className="text-xs text-white/60">/ месяц (при оплате за год) или 490 ₽/мес</span>
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                {onOpenSubscription && (
+                  <button
+                    type="button"
+                    onClick={onOpenSubscription}
+                    className="text-xs text-amber-300/80 hover:text-amber-200 transition font-semibold underline underline-offset-4 cursor-pointer"
+                  >
+                    Сравнить планы
+                  </button>
+                )}
+
+                <button
+                  id="settings-upgrade-pro-btn"
+                  type="button"
+                  onClick={() => setShowProCheckoutModal(true)}
+                  className="w-full sm:w-auto px-5 py-3 rounded-2xl font-extrabold text-xs sm:text-sm bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600 text-black shadow-[0_0_20px_rgba(251,191,36,0.4)] flex items-center justify-center gap-2 hover:opacity-95 active:scale-95 transition cursor-pointer"
+                >
+                  <Crown size={16} />
+                  <span>Оформить FinFlow PRO</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* QUICK PRO CHECKOUT MODAL */}
+      {showProCheckoutModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 dark:bg-black/80 backdrop-blur-md animate-in fade-in">
+          <div className="w-full max-w-md bg-white dark:bg-[#0E131F] border border-slate-200 dark:border-white/10 rounded-3xl p-6 sm:p-7 shadow-2xl space-y-5 text-slate-900 dark:text-white">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-white/10">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-amber-500/20 text-amber-600 dark:text-amber-400">
+                  <Crown size={20} />
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold">Оформление FinFlow PRO</h3>
+                  <p className="text-xs text-slate-500 dark:text-white/60">Мгновенная активация</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowProCheckoutModal(false)}
+                className="p-1.5 rounded-full hover:bg-slate-100 dark:hover:bg-white/10 text-slate-400 hover:text-slate-700 dark:hover:text-white transition cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Plan Cycle Switch */}
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-slate-700 dark:text-white/80">Период подписки:</label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedBillingCycle("yearly")}
+                  className={`p-3 rounded-2xl border text-left transition cursor-pointer relative ${
+                    selectedBillingCycle === "yearly"
+                      ? "bg-amber-500/10 border-amber-500 text-slate-900 dark:text-white shadow-sm"
+                      : "border-slate-200 dark:border-white/10 text-slate-600 dark:text-white/60 hover:bg-slate-50 dark:hover:bg-white/5"
+                  }`}
+                >
+                  <span className="absolute -top-2 right-2 text-[9px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-500 text-black">
+                    -20% ВЫГОДНО
+                  </span>
+                  <div className="font-bold text-xs">1 год (Ежегодно)</div>
+                  <div className="text-sm font-extrabold font-mono mt-0.5">390 ₽ <span className="text-[10px] font-normal">/ мес</span></div>
+                  <div className="text-[10px] text-slate-400 dark:text-white/40">4 680 ₽/год</div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSelectedBillingCycle("monthly")}
+                  className={`p-3 rounded-2xl border text-left transition cursor-pointer ${
+                    selectedBillingCycle === "monthly"
+                      ? "bg-amber-500/10 border-amber-500 text-slate-900 dark:text-white shadow-sm"
+                      : "border-slate-200 dark:border-white/10 text-slate-600 dark:text-white/60 hover:bg-slate-50 dark:hover:bg-white/5"
+                  }`}
+                >
+                  <div className="font-bold text-xs">1 месяц</div>
+                  <div className="text-sm font-extrabold font-mono mt-0.5">490 ₽ <span className="text-[10px] font-normal">/ мес</span></div>
+                  <div className="text-[10px] text-slate-400 dark:text-white/40">Без обязательств</div>
+                </button>
+              </div>
+            </div>
+
+            {/* Payment Method Selector */}
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-slate-700 dark:text-white/80">Способ оплаты:</label>
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedGateway("sbp")}
+                  className={`w-full p-3 rounded-2xl border flex items-center justify-between transition cursor-pointer ${
+                    selectedGateway === "sbp"
+                      ? "bg-cyan-500/10 border-cyan-500 text-slate-900 dark:text-white shadow-sm"
+                      : "border-slate-200 dark:border-white/10 text-slate-600 dark:text-white/70 hover:bg-slate-50 dark:hover:bg-white/5"
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-purple-600 to-indigo-600 text-white flex items-center justify-center font-extrabold text-[10px]">
+                      СБП
+                    </div>
+                    <div className="text-left">
+                      <p className="text-xs font-bold">СБП (Система быстрых платежей)</p>
+                      <p className="text-[10px] text-slate-400 dark:text-white/50">Без комиссии, в приложении любого банка</p>
+                    </div>
+                  </div>
+                  {selectedGateway === "sbp" && <CheckCircle2 size={16} className="text-cyan-500" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSelectedGateway("card")}
+                  className={`w-full p-3 rounded-2xl border flex items-center justify-between transition cursor-pointer ${
+                    selectedGateway === "card"
+                      ? "bg-cyan-500/10 border-cyan-500 text-slate-900 dark:text-white shadow-sm"
+                      : "border-slate-200 dark:border-white/10 text-slate-600 dark:text-white/70 hover:bg-slate-50 dark:hover:bg-white/5"
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-xl bg-slate-700 text-white flex items-center justify-center">
+                      <CreditCard size={16} />
+                    </div>
+                    <div className="text-left">
+                      <p className="text-xs font-bold">Банковская карта (МИР, Visa, MC)</p>
+                      <p className="text-[10px] text-slate-400 dark:text-white/50">Защищенный шлюз 3D-Secure</p>
+                    </div>
+                  </div>
+                  {selectedGateway === "card" && <CheckCircle2 size={16} className="text-cyan-500" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSelectedGateway("yookassa")}
+                  className={`w-full p-3 rounded-2xl border flex items-center justify-between transition cursor-pointer ${
+                    selectedGateway === "yookassa"
+                      ? "bg-cyan-500/10 border-cyan-500 text-slate-900 dark:text-white shadow-sm"
+                      : "border-slate-200 dark:border-white/10 text-slate-600 dark:text-white/70 hover:bg-slate-50 dark:hover:bg-white/5"
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-xl bg-yellow-500/20 text-yellow-600 dark:text-yellow-400 flex items-center justify-center font-bold text-xs">
+                      ЮK
+                    </div>
+                    <div className="text-left">
+                      <p className="text-xs font-bold">ЮKassa (SberPay / T-Pay / Кошелек)</p>
+                      <p className="text-[10px] text-slate-400 dark:text-white/50">Мгновенное списание</p>
+                    </div>
+                  </div>
+                  {selectedGateway === "yookassa" && <CheckCircle2 size={16} className="text-cyan-500" />}
+                </button>
+              </div>
+            </div>
+
+            {/* Total & Submit Button */}
+            <div className="pt-2 border-t border-slate-200 dark:border-white/10 space-y-3">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-500 dark:text-white/60">К оплате:</span>
+                <span className="text-base font-extrabold font-mono text-amber-500">
+                  {selectedBillingCycle === "yearly" ? "4 680 ₽" : "490 ₽"}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleProcessProPayment}
+                disabled={isProcessingPayment}
+                className="w-full py-3.5 rounded-2xl font-extrabold text-sm bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600 text-black shadow-lg flex items-center justify-center gap-2 hover:opacity-95 active:scale-95 transition cursor-pointer disabled:opacity-50"
+              >
+                {isProcessingPayment ? (
+                  <>
+                    <RefreshCw size={16} className="animate-spin" />
+                    <span>Проведение безопасного платежа...</span>
+                  </>
+                ) : (
+                  <>
+                    <Crown size={16} />
+                    <span>Оплатить {selectedBillingCycle === "yearly" ? "4 680 ₽" : "490 ₽"}</span>
+                  </>
+                )}
+              </button>
+
+              <p className="text-[10px] text-center text-slate-400 dark:text-white/40">
+                🔒 Безопасное соединение. После оплаты статус PRO активируется мгновенно.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Cloud Sync & Firebase Auth Card */}
       <div className="p-6 rounded-3xl glass-card space-y-4 bg-white dark:bg-white/[0.035] border border-slate-200 dark:border-white/10 shadow-sm">
@@ -359,9 +749,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               )}
             </div>
             <div>
-              <p className="text-xs font-bold text-slate-900 dark:text-white">
-                {firebaseUser ? firebaseUser.displayName || firebaseUser.email : "Вход не выполнен"}
-              </p>
+              <div className="flex items-center gap-2">
+                <p className="text-xs font-bold text-slate-900 dark:text-white">
+                  {firebaseUser ? firebaseUser.displayName || firebaseUser.email : "Вход не выполнен"}
+                </p>
+                {firebaseUser && (
+                  <span
+                    className={`text-[9px] font-bold px-2 py-0.5 rounded-full border ${
+                      firebaseUser.emailVerified
+                        ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30"
+                        : "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30"
+                    }`}
+                  >
+                    {firebaseUser.emailVerified ? "✓ Подтвержден" : "⚠️ Не подтвержден"}
+                  </span>
+                )}
+              </div>
               <p className="text-[11px] text-slate-500 dark:text-white/60 font-mono">
                 {firebaseUser ? firebaseUser.email : "Войдите для синхронизации с облаком при смене телефона"}
               </p>
@@ -423,6 +826,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             )}
           </div>
         </div>
+
+        {/* Email Verification Action Alert if user is signed in with email and not verified */}
+        {firebaseUser && !firebaseUser.emailVerified && (
+          <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle size={18} className="text-amber-500 shrink-0 mt-0.5" />
+              <div>
+                <p className="text-xs font-bold text-amber-700 dark:text-amber-400">
+                  Подтвердите адрес электронной почты
+                </p>
+                <p className="text-[11px] text-amber-600/90 dark:text-amber-300/80 mt-0.5">
+                  Для защиты вашего аккаунта перейдите по ссылке, отправленной на {firebaseUser.email}.
+                </p>
+                {emailVerificationMsg && (
+                  <p className="text-[11px] font-bold text-cyan-600 dark:text-cyan-400 mt-1.5">
+                    {emailVerificationMsg}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleSendVerificationInSettings}
+                disabled={isVerifyingEmail}
+                className="px-3 py-1.5 rounded-xl bg-amber-500 text-black text-xs font-bold hover:bg-amber-400 transition cursor-pointer disabled:opacity-50"
+              >
+                {isVerifyingEmail ? "Отправка..." : "Отправить ссылку"}
+              </button>
+              <button
+                type="button"
+                onClick={handleCheckVerificationInSettings}
+                disabled={isVerifyingEmail}
+                className="px-3 py-1.5 rounded-xl bg-slate-200 dark:bg-white/10 text-slate-800 dark:text-white text-xs font-bold hover:bg-slate-300 dark:hover:bg-white/15 transition cursor-pointer"
+              >
+                Проверить
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Theme Picker */}

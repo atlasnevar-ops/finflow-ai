@@ -106,6 +106,9 @@ export function App() {
           cloudTxs.sort((a, b) => new Date(`${b.date}T${b.time || "00:00"}`).getTime() - new Date(`${a.date}T${a.time || "00:00"}`).getTime());
           setTransactions(cloudTxs);
           saveTransactions(cloudTxs);
+        } else {
+          setTransactions([]);
+          saveTransactions([]);
         }
       },
       (err) => {
@@ -125,6 +128,9 @@ export function App() {
           });
           setGoals(cloudGoals);
           saveSavingsGoals(cloudGoals);
+        } else {
+          setGoals([]);
+          saveSavingsGoals([]);
         }
       },
       (err) => {
@@ -144,6 +150,9 @@ export function App() {
           });
           setSubscriptions(cloudSubs);
           saveSubscriptions(cloudSubs);
+        } else {
+          setSubscriptions([]);
+          saveSubscriptions([]);
         }
       },
       (err) => {
@@ -207,6 +216,13 @@ export function App() {
       }
     }
   }, [profile?.theme]);
+
+  // Always scroll to top when switching tabs
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+    }
+  }, [activeTab]);
 
   // Check daily transaction notifications
   useEffect(() => {
@@ -487,6 +503,7 @@ export function App() {
                       setAdvisorInitialPrompt(prompt);
                       setActiveTab("advisor");
                     }}
+                    onOpenBudgets={() => setActiveTab("budgets")}
                   />
                 </motion.div>
               )}
@@ -543,6 +560,7 @@ export function App() {
                     currency={profile?.currency || "RUB"}
                     initialPrompt={advisorInitialPrompt}
                     onClearInitialPrompt={() => setAdvisorInitialPrompt("")}
+                    userId={profile?.email || firebaseUser?.email || "user"}
                   />
                 </motion.div>
               )}
@@ -580,6 +598,7 @@ export function App() {
                     onWipeData={handleWipeData}
                     onRestoreData={handleRestoreData}
                     onOpenAdmin={() => setActiveTab("admin")}
+                    onOpenSubscription={() => setActiveTab("subscription")}
                   />
                 </motion.div>
               )}

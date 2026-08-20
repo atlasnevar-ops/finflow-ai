@@ -29,24 +29,97 @@ const getGeminiAI = (customKey?: string) => {
 
 // Fallback smart parser when no API key is set or offline
 function localRuleBasedParser(text: string) {
-  const lower = text.toLowerCase();
-  
-  // Extract number (supports 500, 1 500, 1500.50, 1500р, $50, 50$, etc.)
-  const amountMatch = text.match(/(\d+[\d\s.,]*\d+|\d+)\s*(?:руб|р|rub|\$|eur|€|тенге|kzt)?/i);
+  const clean = text.trim();
+  const lower = clean.toLowerCase();
+
+  // Extract amount: numbers or words
   let amount = 0;
-  if (amountMatch) {
-    const rawNum = amountMatch[1].replace(/\s+/g, "").replace(",", ".");
-    amount = parseFloat(rawNum) || 0;
+  const kMatch = lower.match(/(\d+[\d\s.,]*\d*)\s*(?:к|k|тыс(?:яч[а-я]*)?)/);
+  if (kMatch) {
+    const raw = kMatch[1].replace(/\s+/g, "").replace(",", ".");
+    const val = parseFloat(raw);
+    if (!isNaN(val) && val > 0) {
+      amount = val < 1000 ? Math.round(val * 1000) : val;
+    }
+  }
+
+  if (amount === 0) {
+    const numMatches = Array.from(lower.matchAll(/(\d+[\d\s.,]*\d+|\d+)/g));
+    for (const match of numMatches) {
+      const raw = match[1].replace(/\s+/g, "").replace(",", ".");
+      const val = parseFloat(raw);
+      if (!isNaN(val) && val > 0) {
+        amount = val;
+        break;
+      }
+    }
+  }
+
+  if (amount === 0) {
+    const wordUnits: Record<string, number> = {
+      "один": 1, "одна": 1, "два": 2, "две": 2, "три": 3, "четыре": 4, "пять": 5,
+      "шесть": 6, "семь": 7, "восемь": 8, "девять": 9, "десять": 10,
+      "двадцать": 20, "тридцать": 30, "сорок": 40, "пятьдесят": 50,
+      "шестьдесят": 60, "семьдесят": 70, "восемьдесят": 80, "девяносто": 90,
+      "сто": 100, "двести": 200, "триста": 300, "четыреста": 400, "пятьсот": 500,
+      "шестьсот": 600, "семьсот": 700, "восемьсот": 800, "девятьсот": 900,
+    };
+    const words = lower.replace(/[^а-яё0-9\s]/g, " ").split(/\s+/).filter(Boolean);
+    let total = 0;
+    let current = 0;
+    let found = false;
+    for (const w of words) {
+      if (wordUnits[w] !== undefined) {
+        current += wordUnits[w];
+        found = true;
+      } else if (w.startsWith("тысяч") || w.startsWith("тыс") || w.startsWith("косар") || w.startsWith("к")) {
+        total += (current === 0 ? 1 : current) * 1000;
+        current = 0;
+        found = true;
+      }
+    }
+    total += current;
+    if (found && total > 0) {
+      amount = total;
+    }
+  }
+
+  const financialKeywords = [
+    "руб", "₽", "зарплат", "доход", "аванс", "купил", "купила", "оплатил", "оплатила",
+    "потратил", "такси", "кофе", "продукт", "бензин", "магазин", "абонемент", "кафе",
+    "ресторан", "счет", "чек", "заказ", "перевод", "кешбэк", "кэшбэк", "дивиденд",
+    "преми", "расход", "трат", "шоппинг", "аптек", "курс", "жкх", "аренд", "билет"
+  ];
+  const hasFinance = financialKeywords.some((k) => lower.includes(k));
+
+  if (amount <= 0 && !hasFinance) {
+    return {
+      isValid: false,
+      type: "expense",
+      amount: 0,
+      category: "Прочее",
+      description: clean,
+      date: new Date().toISOString().split("T")[0],
+      confidence: 0,
+      isLocalFallback: true,
+      errorReason: "Сумма не найдена в тексте",
+    };
   }
 
   let type: "expense" | "income" = "expense";
-  if (
+  if (lower.includes("ой в доходы") || lower.includes("ой в доход") || lower.includes("не в расходы а в доходы")) {
+    type = "income";
+  } else if (lower.includes("ой в расходы") || lower.includes("ой в расход")) {
+    type = "expense";
+  } else if (
     lower.includes("зарплат") ||
     lower.includes("доход") ||
     lower.includes("аванс") ||
     lower.includes("кешбэк") ||
+    lower.includes("кэшбэк") ||
     lower.includes("перевод от") ||
     lower.includes("получил") ||
+    lower.includes("получила") ||
     lower.includes("пополнил") ||
     lower.includes("дивиденд") ||
     lower.includes("преми") ||
@@ -55,36 +128,85 @@ function localRuleBasedParser(text: string) {
     type = "income";
   }
 
-  let category = "Прочее";
-  if (lower.includes("кофе") || lower.includes("кафе") || lower.includes("ресторан") || lower.includes("обед") || lower.includes("ужин") || lower.includes("еда") || lower.includes("пицц") || lower.includes("бургер") || lower.includes("скуратов") || lower.includes("starbucks") || lower.includes("surf")) {
-    category = "Кафе и рестораны";
-  } else if (lower.includes("продукт") || lower.includes("пятерочк") || lower.includes("магнит") || lower.includes("вкусвилл") || lower.includes("перекресток") || lower.includes("супермаркет") || lower.includes("ашан") || lower.includes("хлеб") || lower.includes("молоко")) {
-    category = "Супермаркеты";
-  } else if (lower.includes("такси") || lower.includes("яндекс") || lower.includes("uber") || lower.includes("бензин") || lower.includes("заправк") || lower.includes("метро") || lower.includes("автобус") || lower.includes("проезд") || lower.includes("каршеринг")) {
-    category = "Транспорт";
-  } else if (lower.includes("аптек") || lower.includes("врач") || lower.includes("клиник") || lower.includes("лекарств") || lower.includes("анализ") || lower.includes("стоматолог")) {
-    category = "Здоровье и медицина";
-  } else if (lower.includes("одежд") || lower.includes("обувь") || lower.includes("wildberries") || lower.includes("ozon") || lower.includes("куртка") || lower.includes("джинсы") || lower.includes("шоппинг")) {
-    category = "Шоппинг и одежда";
-  } else if (lower.includes("кино") || lower.includes("подписк") || lower.includes("netflix") || lower.includes("яндекс плюс") || lower.includes("spotify") || lower.includes("игры") || lower.includes("steam") || lower.includes("концерт")) {
-    category = "Развлечения и подписки";
-  } else if (lower.includes("жкх") || lower.includes("аренд") || lower.includes("квартир") || lower.includes("интернет") || lower.includes("связь") || lower.includes("мтс") || lower.includes("билайн") || lower.includes("мегафон") || lower.includes("тинькофф мобайл")) {
-    category = "Коммунальные и связь";
-  } else if (lower.includes("курс") || lower.includes("книг") || lower.includes("обучени") || lower.includes("урок") || lower.includes("английск")) {
-    category = "Образование";
-  } else if (type === "income") {
-    category = "Зарплата и доходы";
+  let category = type === "income" ? "Зарплата" : "Прочее";
+  let subcategory: string | undefined = undefined;
+
+  if (type === "income") {
+    if (lower.includes("зарплат") || lower.includes("аванс") || lower.includes("оклад")) {
+      category = "Зарплата";
+      subcategory = lower.includes("аванс") ? "Аванс" : lower.includes("преми") ? "Премия и бонусы" : "Основная зарплата";
+    } else if (lower.includes("фриланс") || lower.includes("проект") || lower.includes("заказ")) {
+      category = "Фриланс и проекты";
+      subcategory = "Заказчики и клиенты";
+    } else if (lower.includes("инвест") || lower.includes("дивиденд")) {
+      category = "Инвестиции и пассивный доход";
+      subcategory = "Дивиденды";
+    } else if (lower.includes("подарок") || lower.includes("кешбэк")) {
+      category = "Подарки и бонусы";
+      subcategory = lower.includes("кешбэк") ? "Кешбэк от банка" : "Подарки на ДР";
+    }
+  } else {
+    if (lower.includes("кофе") || lower.includes("кафе") || lower.includes("ресторан") || lower.includes("обед") || lower.includes("ужин") || lower.includes("еда") || lower.includes("пицц") || lower.includes("бургер")) {
+      category = "Кафе и рестораны";
+      subcategory = (lower.includes("кофе") || lower.includes("круассан")) ? "Кофе и выпечка" : (lower.includes("ланч") || lower.includes("обед")) ? "Бизнес-ланч" : "Рестораны и бары";
+    } else if (lower.includes("продукт") || lower.includes("пятерочк") || lower.includes("магнит") || lower.includes("вкусвилл") || lower.includes("перекресток") || lower.includes("супермаркет") || lower.includes("ашан") || lower.includes("магазин")) {
+      category = "Супермаркеты";
+      subcategory = "Продукты питания";
+    } else if (lower.includes("такси") || lower.includes("яндекс") || lower.includes("uber") || lower.includes("бензин") || lower.includes("заправк") || lower.includes("метро") || lower.includes("автобус") || lower.includes("каршеринг")) {
+      category = "Транспорт и авто";
+      subcategory = lower.includes("такси") ? "Такси" : (lower.includes("бензин") || lower.includes("заправк")) ? "Бензин и заправки" : "Общественный транспорт";
+    } else if (lower.includes("аптек") || lower.includes("врач") || lower.includes("клиник") || lower.includes("лекарств") || lower.includes("стоматолог")) {
+      category = "Здоровье и аптеки";
+      subcategory = lower.includes("аптек") ? "Аптеки и лекарства" : "Врачи и анализы";
+    } else if (lower.includes("одежд") || lower.includes("обувь") || lower.includes("wildberries") || lower.includes("ozon") || lower.includes("куртка") || lower.includes("кроссовк") || lower.includes("шоппинг")) {
+      category = "Шоппинг и одежда";
+      subcategory = lower.includes("кроссовк") ? "Одежда и обувь" : "Одежда и обувь";
+    } else if (lower.includes("кино") || lower.includes("подписк") || lower.includes("netflix") || lower.includes("яндекс плюс") || lower.includes("spotify") || lower.includes("игры") || lower.includes("steam")) {
+      category = "Развлечения и подписки";
+      subcategory = lower.includes("подписк") ? "Стриминги и подписки" : "Кино и театры";
+    } else if (lower.includes("спорт") || lower.includes("зал") || lower.includes("бассейн") || lower.includes("фитнес") || lower.includes("абонемент")) {
+      category = "Спорт и фитнес";
+      subcategory = "Фитнес-клуб и зал";
+    } else if (lower.includes("жкх") || lower.includes("аренд") || lower.includes("квартир") || lower.includes("интернет") || lower.includes("связь") || lower.includes("мтс") || lower.includes("билайн") || lower.includes("мегафон")) {
+      category = "Жилье и связь";
+      subcategory = lower.includes("аренд") ? "Аренда жилья" : "Коммунальные услуги (ЖКХ)";
+    } else if (lower.includes("курс") || lower.includes("книг") || lower.includes("обучени") || lower.includes("английск")) {
+      category = "Образование";
+      subcategory = "Курсы и тренинги";
+    }
+  }
+
+  // Clean description from voice command filler phrases
+  let cleanDesc = clean
+    .replace(/^(?:слушай|эй|привет|пожалуйста|плиз)?\s*,?\s*/i, "")
+    .replace(/^(?:запиши|записать|добавь|добавить|внеси|внести|сохрани|сохранить|поставь|поставить|зафиксируй)\s+(?:мне|нам|в\s+приложение)?\s*/i, "")
+    .replace(/^(?:в|на)?\s*(?:расходы|доходы|траты|поступления|бюджет)\s*(?:ой\s*(?:в|на)?\s*(?:доходы|расходы|траты)?)?\s*/i, "")
+    .replace(/^(?:мою|мой|нашу|наш|свою|свой)\s*/i, "")
+    .replace(/^(?:купил|купила|оплатил|оплатила|потратил|потратила|получил|получила|перевел|заправил|заказал|пополнил)\s*/i, "")
+    .replace(/\s*(?:в\s+размере|на\s+сумму|на|за|по\s+цене)?\s*\d+[\d\s.,]*\s*(?:рублей|рубля|руб|рубли|тысяч|тысячи|тыс|косарей|косаря|к|k|долларов|евро|тенге|₽|\$|€|₸)?\s*$/i, "")
+    .replace(/\s*\d+[\d\s.,]*\s*(?:рублей|рубля|руб|рубли|тысяч|тысячи|тыс|косарей|косаря|к|k|долларов|евро|тенге|₽|\$|€|₸)?\s*/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  cleanDesc = cleanDesc.replace(/^[.,:;!?-]+|[.,:;!?-]+$/g, "").trim();
+
+  if (!cleanDesc || cleanDesc.length < 2 || cleanDesc.toLowerCase() === "расход" || cleanDesc.toLowerCase() === "доход") {
+    cleanDesc = subcategory || category || (type === "income" ? "Зарплата" : "Покупка");
+  } else {
+    cleanDesc = cleanDesc.charAt(0).toUpperCase() + cleanDesc.slice(1);
   }
 
   const today = new Date().toISOString().split("T")[0];
 
   return {
+    isValid: amount > 0,
     type,
-    amount: amount || 500,
+    amount,
     category,
-    description: text.trim(),
+    subcategory,
+    description: cleanDesc,
     date: today,
-    confidence: 0.88,
+    confidence: amount > 0 ? 0.95 : 0.4,
     isLocalFallback: true,
   };
 }
@@ -144,32 +266,41 @@ function generateDynamicInsights(summary: any, transactions: any[] = [], currenc
   return insights;
 }
 
-// Helper to call Gemini with valid model fallbacks
+// Helper to call Gemini with valid model fallbacks & retry
 async function generateGeminiContent(ai: GoogleGenAI, prompt: string, schema?: any) {
   const modelsToTry = [
-    "gemini-3.7-flash",
-    "gemini-2.5-flash",
+    "gemini-3.1-flash-lite",
     "gemini-flash-latest",
+    "gemini-3.7-flash",
   ];
   let lastError: any = null;
 
   for (const model of modelsToTry) {
-    try {
-      const config: any = {};
-      if (schema) {
-        config.responseMimeType = "application/json";
-        config.responseSchema = schema;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const config: any = {};
+        if (schema) {
+          config.responseMimeType = "application/json";
+          config.responseSchema = schema;
+        }
+        const response = await ai.models.generateContent({
+          model,
+          contents: prompt,
+          config,
+        });
+        if (response && response.text) {
+          return response.text;
+        }
+      } catch (err: any) {
+        lastError = err;
+        const msg = String(err?.message || err);
+        const isTransient = msg.includes("503") || msg.includes("UNAVAILABLE") || msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED");
+        if (isTransient && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 250));
+          continue;
+        }
+        break; // try next model
       }
-      const response = await ai.models.generateContent({
-        model,
-        contents: prompt,
-        config,
-      });
-      if (response && response.text) {
-        return response.text;
-      }
-    } catch (err: any) {
-      lastError = err;
     }
   }
 
@@ -196,6 +327,13 @@ app.post("/api/ai/parse-transaction", async (req, res) => {
 Текст пользователя (голос или ввод): "${text}".
 
 Твоя задача — извлечь параметры финансовой операции.
+ВАЖНЫЕ ПРАВИЛА:
+1. "isValid": true ТОЛЬКО если пользователь действительно назвал сумму или понятную финансовую операцию с суммой. Если это бессмысленный шум, приветствие, междометие или нет суммы (например "ку-ку", "привет", "как дела"), установи isValid: false, amount: 0.
+2. "amount": Точная сумма операции числом. ЕСЛИ СУММА НЕ НАЗВАНА — СТРОГО 0, НИ В КОЕМ СЛУЧАЕ НЕ ВЫДУМЫВАЙ СУММУ.
+3. "description": Лаконичное и чистое название покупки/дохода с большой буквы (например: "Зарплата", "Такси", "Кофе и круассан", "Продукты", "Заправка бензином", "Абонемент в бассейн", "Кроссовки").
+   СТРОГО ЗАПРЕЩЕНО вставлять в description команды и фразы типа "Запиши мне в расходы", "Запиши в доходы", "Слушай запиши", "Купил", "Оплатил", "Потратил", суммы и валюту. Извлекай только чистую суть.
+4. "type": "expense" или "income". Если пользователь оговорился (например: "запиши в расходы ой в доходы"), учитывай итоговое исправление ("income").
+
 Категории расходов:
 - "Кафе и рестораны" (подкатегории: Кофе и выпечка, Бизнес-ланч, Рестораны и бары, Фастфуд и доставка, Чай и десерты)
 - "Супермаркеты" (подкатегории: Продукты питания, Бытовая химия, Напитки и снеки, Товары для дома, Зоотовары)
@@ -218,27 +356,31 @@ app.post("/api/ai/parse-transaction", async (req, res) => {
 
 Верни строго JSON объект следующей структуры:
 {
+  "isValid": boolean,
   "type": "expense" | "income",
   "amount": number,
   "category": string,
   "subcategory": string | null,
-  "description": string (лаконичное понятное описание транзакции на русском языке),
+  "description": string,
   "date": "YYYY-MM-DD",
-  "confidence": number (от 0 до 1)
+  "confidence": number,
+  "errorReason": string | null
 }`;
 
     const schema = {
       type: Type.OBJECT,
       properties: {
+        isValid: { type: Type.BOOLEAN, description: "True if valid financial command with amount detected" },
         type: { type: Type.STRING, description: "expense or income" },
-        amount: { type: Type.NUMBER, description: "Total numeric amount" },
+        amount: { type: Type.NUMBER, description: "Total numeric amount (0 if not specified)" },
         category: { type: Type.STRING, description: "Category name" },
         subcategory: { type: Type.STRING, description: "Subcategory name if identified" },
-        description: { type: Type.STRING, description: "Clean description" },
+        description: { type: Type.STRING, description: "Clean concise description without voice command prefixes" },
         date: { type: Type.STRING, description: "Date YYYY-MM-DD" },
         confidence: { type: Type.NUMBER, description: "Confidence score 0 to 1" },
+        errorReason: { type: Type.STRING, description: "Reason if invalid or amount missing" },
       },
-      required: ["type", "amount", "category", "description", "date"],
+      required: ["isValid", "type", "amount", "category", "description", "date"],
     };
 
     const textResult = await generateGeminiContent(ai, prompt, schema);
@@ -382,9 +524,9 @@ app.post("/api/ai/chat", async (req, res) => {
     }
 
     const modelsToTry = [
-      "gemini-3.7-flash",
-      "gemini-2.5-flash",
+      "gemini-3.1-flash-lite",
       "gemini-flash-latest",
+      "gemini-3.7-flash",
     ];
     let streamedSuccessfully = false;
 
@@ -414,29 +556,40 @@ app.post("/api/ai/chat", async (req, res) => {
     }
 
     for (const model of modelsToTry) {
-      try {
-        const responseStream = await ai.models.generateContentStream({
-          model,
-          contents: formattedContents,
-          config: {
-            systemInstruction: systemInstruction,
-          },
-        });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const responseStream = await ai.models.generateContentStream({
+            model,
+            contents: formattedContents,
+            config: {
+              systemInstruction: systemInstruction,
+            },
+          });
 
-        for await (const chunk of responseStream) {
-          const text = chunk.text || "";
-          if (text) {
-            res.write(`data: ${JSON.stringify({ text })}\n\n`);
-            streamedSuccessfully = true;
+          for await (const chunk of responseStream) {
+            const text = chunk.text || "";
+            if (text) {
+              res.write(`data: ${JSON.stringify({ text })}\n\n`);
+              streamedSuccessfully = true;
+            }
           }
-        }
 
-        if (streamedSuccessfully) {
-          break;
+          if (streamedSuccessfully) {
+            break;
+          }
+        } catch (err: any) {
+          const msg = String(err?.message || err);
+          const isTransient = msg.includes("503") || msg.includes("UNAVAILABLE") || msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED");
+          if (isTransient && attempt === 0) {
+            await new Promise((r) => setTimeout(r, 250));
+            continue;
+          }
+          break; // proceed to next model
         }
-      } catch (err: any) {
-        console.warn(`Gemini model ${model} stream attempt failed:`, err?.message || err);
-        // Continue to next model in fallback list
+      }
+
+      if (streamedSuccessfully) {
+        break;
       }
     }
 

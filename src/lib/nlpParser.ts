@@ -1,6 +1,7 @@
 import { TransactionType } from "../types";
 
 export interface ParsedTransactionResult {
+  isValid: boolean;
   type: TransactionType;
   amount: number;
   category: string;
@@ -8,35 +9,213 @@ export interface ParsedTransactionResult {
   description: string;
   date: string;
   confidence: number;
+  errorReason?: string;
+}
+
+/**
+ * Intelligent number parser supporting Russian words, suffixes (к, k, тыс), fractions, etc.
+ */
+export function extractAmountFromRussianText(text: string): number {
+  if (!text) return 0;
+  const clean = text.toLowerCase().trim();
+
+  // 1. Direct digit match with optional thousands space/dot/comma and k/к suffix (e.g. 50 000, 50k, 50к, 12,900, 3.450, 4500)
+  const kMatch = clean.match(/(\d+[\d\s.,]*\d*)\s*(?:к|k|тыс(?:яч[а-я]*)?)/);
+  if (kMatch) {
+    const raw = kMatch[1].replace(/\s+/g, "").replace(",", ".");
+    const num = parseFloat(raw);
+    if (!isNaN(num) && num > 0) {
+      return num < 1000 ? Math.round(num * 1000) : num;
+    }
+  }
+
+  // 2. Standard numeric extraction with currency or standalone number
+  // Matches "640 руб", "3 450", "12 900", "50000", "45.50"
+  const standardNumMatches = Array.from(clean.matchAll(/(\d+[\d\s.,]*\d+|\d+)/g));
+  if (standardNumMatches.length > 0) {
+    // Pick the most likely transaction amount (prefer largest or number followed by currency/руб/р)
+    for (const match of standardNumMatches) {
+      const raw = match[1].replace(/\s+/g, "").replace(",", ".");
+      const val = parseFloat(raw);
+      if (!isNaN(val) && val > 0) {
+        return val;
+      }
+    }
+  }
+
+  // 3. Russian word numbers dictionary
+  const words = clean.replace(/[^а-яё0-9\s]/g, " ").split(/\s+/).filter(Boolean);
+  const wordUnits: Record<string, number> = {
+    "ноль": 0, "один": 1, "одна": 1, "два": 2, "две": 2, "три": 3, "четыре": 4, "пять": 5,
+    "шесть": 6, "семь": 7, "восемь": 8, "девять": 9, "десять": 10,
+    "одиннадцать": 11, "двенадцать": 12, "тринадцать": 13, "четырнадцать": 14, "пятнадцать": 15,
+    "шестнадцать": 16, "семнадцать": 17, "восемнадцать": 18, "девятнадцать": 19,
+    "двадцать": 20, "тридцать": 30, "сорок": 40, "пятьдесят": 50,
+    "шестьдесят": 60, "семьдесят": 70, "восемьдесят": 80, "девяносто": 90,
+    "сто": 100, "двести": 200, "триста": 300, "четыреста": 400, "пятьсот": 500,
+    "шестьсот": 600, "семьсот": 700, "восемьсот": 800, "девятьсот": 900,
+  };
+
+  if (words.includes("полтора") && words.some((w) => w.startsWith("косар") || w.startsWith("тысяч"))) {
+    return 1500;
+  }
+  if (words.includes("полторы") && words.some((w) => w.startsWith("тысяч"))) {
+    return 1500;
+  }
+
+  let total = 0;
+  let currentGroup = 0;
+  let hasWordNumber = false;
+
+  for (const w of words) {
+    if (wordUnits[w] !== undefined) {
+      currentGroup += wordUnits[w];
+      hasWordNumber = true;
+    } else if (w.startsWith("тысяч") || w.startsWith("тыс") || w.startsWith("косар") || w.startsWith("к")) {
+      total += (currentGroup === 0 ? 1 : currentGroup) * 1000;
+      currentGroup = 0;
+      hasWordNumber = true;
+    } else if (w.startsWith("миллион") || w.startsWith("млн") || w.startsWith("лям")) {
+      total += (currentGroup === 0 ? 1 : currentGroup) * 1000000;
+      currentGroup = 0;
+      hasWordNumber = true;
+    }
+  }
+
+  total += currentGroup;
+  if (hasWordNumber && total > 0) {
+    return total;
+  }
+
+  return 0;
+}
+
+/**
+ * Intelligent description extractor that cleans voice commands and leaves the pure transaction purpose
+ */
+export function extractCleanDescription(
+  text: string,
+  category: string,
+  subcategory?: string,
+  type: TransactionType = "expense"
+): string {
+  if (!text) return subcategory || category || "Операция";
+
+  let clean = text.trim();
+
+  // 1. Remove voice prefixes and filler intros
+  // E.g.: "запиши мне в расходы ой в доходы", "слушай запиши мне в расходы", "добавь в доходы", "купил", "оплатил"
+  const prefixRegexes = [
+    /^(?:слушай|эй|привет|пожалуйста|плиз|яндекс|ассистент|бот)?\s*,?\s*/i,
+    /^(?:запиши|записать|добавь|добавить|внеси|внести|сохрани|сохранить|поставь|поставить|зафиксируй|зафиксировать)\s+(?:мне|нам|в\s+приложение)?\s*/i,
+    /^(?:в|на)?\s*(?:расходы|доходы|траты|поступления|бюджет)\s*(?:ой\s*(?:в|на)?\s*(?:доходы|расходы|траты)?)?\s*/i,
+    /^(?:мою|мой|нашу|наш|свою|свой)\s*/i,
+    /^(?:купил|купила|купили|оплатил|оплатила|оплатили|потратил|потратила|потратили|получил|получила|получили|перевел|перевела|заправил|заправила|заказал|заказала|пополнил|пополнила|взял|взяла)\s*/i,
+  ];
+
+  for (let i = 0; i < 3; i++) {
+    for (const rx of prefixRegexes) {
+      clean = clean.replace(rx, "").trim();
+    }
+  }
+
+  // 2. Remove trailing / inline amounts and currencies
+  // E.g.: "на 640 рублей", "за 12 900 руб", "4500 р", "50000 рублей", "на 3450 руб", "в размере 50 тысяч рублей"
+  clean = clean
+    .replace(/\s*(?:в\s+размере|на\s+сумму|на|за|по\s+цене)?\s*\d+[\d\s.,]*\s*(?:рублей|рубля|руб|рубли|тысяч|тысячи|тыс|косарей|косаря|к|k|долларов|доллара|доллар|евро|тенге|₽|\$|€|₸)?\s*$/i, "")
+    .replace(/\s*\d+[\d\s.,]*\s*(?:рублей|рубля|руб|рубли|тысяч|тысячи|тыс|косарей|косаря|к|k|долларов|доллара|доллар|евро|тенге|₽|\$|€|₸)?\s*/gi, " ")
+    .replace(/\s*(?:рублей|рубля|руб|тысяч|тысячи|тыс|₽|\$|€)\s*$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  // 3. Remove leftover punctuation & stray conjunctions at edges
+  clean = clean.replace(/^[.,:;!?-]+|[.,:;!?-]+$/g, "").trim();
+  clean = clean.replace(/^(?:на|за|в|для|по|к|с|со)\s+/i, "").trim();
+
+  // 4. Map known colloquial phrases to pristine representations
+  const lower = clean.toLowerCase();
+  if (!clean || clean.length < 2 || lower === "расход" || lower === "доход" || lower === "деньги" || lower === "трата") {
+    if (subcategory) return subcategory;
+    if (category && category !== "Прочее" && category !== "Прочий доход") return category;
+    return type === "income" ? "Зарплата" : "Покупка";
+  }
+
+  if (lower.startsWith("зарплат") || lower.startsWith("оклад")) {
+    return "Зарплата";
+  }
+  if (lower.startsWith("аванс")) {
+    return "Аванс";
+  }
+  if (lower.startsWith("преми")) {
+    return "Премия";
+  }
+  if (lower.includes("бензин") || lower.includes("заправк")) {
+    return clean.length > 25 ? "Заправка бензином" : capitalize(clean);
+  }
+  if (lower.includes("кофе") && lower.includes("круассан")) {
+    return "Кофе и круассан";
+  }
+  if (lower === "кофе") {
+    return "Кофе";
+  }
+  if (lower.startsWith("такси")) {
+    return capitalize(clean);
+  }
+  if (lower.includes("абонемент") && lower.includes("бассейн")) {
+    return "Абонемент в бассейн";
+  }
+  if (lower.includes("абонемент") && (lower.includes("зал") || lower.includes("фитнес"))) {
+    return "Абонемент в спортзал";
+  }
+  if (lower.includes("кроссовк")) {
+    return "Кроссовки";
+  }
+  if (lower.includes("продукт") || lower.includes("супермаркет")) {
+    return clean.length > 25 ? "Продукты в магазине" : capitalize(clean);
+  }
+
+  return capitalize(clean);
+}
+
+function capitalize(s: string): string {
+  if (!s) return "";
+  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 export function parseTransactionFromText(text: string, defaultCurrency: string = "RUB"): ParsedTransactionResult {
   const clean = text.trim();
   const lower = clean.toLowerCase();
 
-  // Extract amount: handles numbers like "1500", "1 500", "2,500", "3450 руб", "$50", "45.50"
-  let amount = 0;
-  
-  // Try words for numbers in Russian
-  const wordNumbers: Record<string, number> = {
-    "сто": 100, "двести": 200, "триста": 300, "четыреста": 400, "пятьсот": 500,
-    "шестьсот": 600, "семьсот": 700, "восемьсот": 800, "девятьсот": 900,
-    "тысяча": 1000, "тысячи": 1000, "тысяч": 1000,
-    "один": 1, "одна": 1, "два": 2, "две": 2, "три": 3, "четыре": 4, "пять": 5,
-    "шесть": 6, "семь": 7, "восемь": 8, "девять": 9, "десять": 10,
-    "двадцать": 20, "тридцать": 30, "сорок": 40, "пятьдесят": 50, "шестьдесят": 60,
-    "семьдесят": 70, "восемьдесят": 80, "девяносто": 90
-  };
+  // Extract amount
+  const amount = extractAmountFromRussianText(clean);
 
-  const amountMatch = clean.match(/(\d+[\d\s.,]*\d+|\d+)/);
-  if (amountMatch) {
-    const rawNum = amountMatch[1].replace(/\s+/g, "").replace(",", ".");
-    amount = parseFloat(rawNum) || 0;
+  // Check if text has any financial relevance
+  const financialKeywords = [
+    "руб", "₽", "зарплат", "доход", "аванс", "купил", "купила", "оплатил", "оплатила",
+    "потратил", "такси", "кофе", "продукт", "бензин", "магазин", "абонемент", "кафе",
+    "ресторан", "счет", "чек", "заказ", "перевод", "кешбэк", "кэшбэк", "дивиденд",
+    "преми", "расход", "трат", "шоппинг", "аптек", "курс", "жкх", "аренд", "билет"
+  ];
+  const hasFinancialKeyword = financialKeywords.some((k) => lower.includes(k));
+
+  // If no amount detected and no financial context, mark invalid
+  if (amount <= 0 && !hasFinancialKeyword) {
+    return {
+      isValid: false,
+      type: "expense",
+      amount: 0,
+      category: "Прочее",
+      description: clean,
+      date: new Date().toISOString().split("T")[0],
+      confidence: 0,
+      errorReason: "Не удалось распознать сумму. Пожалуйста, назовите сумму (например: «Кофе 250 рублей»)",
+    };
   }
 
   // Detect type (expense vs income)
+  // Handle self-corrections like "в расходы ой в доходы" -> income
   let type: TransactionType = "expense";
-  if (
+  const hasIncomeWord =
     lower.includes("зарплат") ||
     lower.includes("доход") ||
     lower.includes("аванс") ||
@@ -44,12 +223,19 @@ export function parseTransactionFromText(text: string, defaultCurrency: string =
     lower.includes("кэшбэк") ||
     lower.includes("перевод от") ||
     lower.includes("получил") ||
+    lower.includes("получила") ||
     lower.includes("пополнил") ||
+    lower.includes("пополнила") ||
     lower.includes("дивиденд") ||
     lower.includes("преми") ||
     lower.includes("подарок") ||
-    lower.includes("пришло")
-  ) {
+    lower.includes("пришло");
+
+  if (lower.includes("ой в доходы") || lower.includes("ой в доход") || lower.includes("не в расходы а в доходы")) {
+    type = "income";
+  } else if (lower.includes("ой в расходы") || lower.includes("ой в расход") || lower.includes("не в доходы а в расходы")) {
+    type = "expense";
+  } else if (hasIncomeWord) {
     type = "income";
   }
 
@@ -63,15 +249,15 @@ export function parseTransactionFromText(text: string, defaultCurrency: string =
       if (lower.includes("аванс")) subcategory = "Аванс";
       else if (lower.includes("преми") || lower.includes("бонус")) subcategory = "Премия и бонусы";
       else subcategory = "Основная зарплата";
-    } else if (lower.includes("фриланс") || lower.includes("проект") || lower.includes("заказ")) {
+    } else if (lower.includes("фриланс") || lower.includes("проект") || lower.includes("заказ") || lower.includes("клиент")) {
       category = "Фриланс и проекты";
       subcategory = "Заказчики и клиенты";
-    } else if (lower.includes("инвест") || lower.includes("дивиденд") || lower.includes("процент")) {
+    } else if (lower.includes("инвест") || lower.includes("дивиденд") || lower.includes("процент") || lower.includes("вклад")) {
       category = "Инвестиции и пассивный доход";
       if (lower.includes("дивиденд")) subcategory = "Дивиденды";
       else if (lower.includes("крипт")) subcategory = "Криптовалюта";
       else subcategory = "Проценты по вкладам";
-    } else if (lower.includes("подарок") || lower.includes("бонус") || lower.includes("преми")) {
+    } else if (lower.includes("подарок") || lower.includes("бонус") || lower.includes("кешбэк") || lower.includes("кэшбэк")) {
       category = "Подарки и бонусы";
       if (lower.includes("кешбэк") || lower.includes("кэшбэк")) subcategory = "Кешбэк от банка";
       else subcategory = "Подарки на ДР";
@@ -240,13 +426,18 @@ export function parseTransactionFromText(text: string, defaultCurrency: string =
     }
   }
 
+  // Extract clean description without voice filler commands
+  const cleanDesc = extractCleanDescription(clean, category, subcategory, type);
+
   return {
+    isValid: amount > 0,
     type,
-    amount: amount || (type === "expense" ? 500 : 50000),
+    amount: amount,
     category,
     subcategory,
-    description: clean,
+    description: cleanDesc,
     date: new Date().toISOString().split("T")[0],
-    confidence: amount > 0 ? 0.95 : 0.85,
+    confidence: amount > 0 ? 0.96 : 0.4,
+    errorReason: amount <= 0 ? "Сумма не найдена в тексте" : undefined,
   };
 }

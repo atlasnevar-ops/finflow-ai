@@ -7,6 +7,7 @@ import {
   createUserWithEmailAndPassword,
   updateProfile as fbUpdateProfile,
   sendPasswordResetEmail,
+  sendEmailVerification as fbSendEmailVerification,
   signOut as fbSignOut,
   onAuthStateChanged,
   User as FirebaseUser,
@@ -93,54 +94,128 @@ export async function testConnection() {
 }
 testConnection();
 
+// Validation helper
+export function isValidEmailFormat(email: string): boolean {
+  if (!email) return false;
+  const clean = email.trim();
+  const re = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  return re.test(clean);
+}
+
+export function getFriendlyAuthErrorMessage(error: any): string {
+  const code = error?.code || (error instanceof Error ? error.message : "");
+  if (code.includes("auth/invalid-email")) {
+    return "Некорректный формат Email (например, name@mail.ru или user@yandex.ru)";
+  }
+  if (code.includes("auth/operation-not-allowed")) {
+    return "Вход по Email/паролю отключен в Firebase Authentication. Войдите через Google в 1 клик или используйте быстрый вход.";
+  }
+  if (code.includes("auth/email-already-in-use")) {
+    return "Этот Email уже зарегистрирован. Пожалуйста, выберите «Войти в аккаунт».";
+  }
+  if (code.includes("auth/wrong-password") || code.includes("auth/user-not-found") || code.includes("auth/invalid-credential")) {
+    return "Неверный Email или пароль. Проверьте правильность ввода.";
+  }
+  if (code.includes("auth/weak-password")) {
+    return "Пароль слишком простой (минимум 6 символов).";
+  }
+  if (code.includes("auth/popup-closed-by-user")) {
+    return "Окно авторизации Google было закрыто до завершения.";
+  }
+  if (code.includes("auth/network-request-failed")) {
+    return "Ошибка сети. Проверьте интернет-соединение.";
+  }
+  if (code.includes("auth/too-many-requests")) {
+    return "Слишком много неудачных попыток. Попробуйте немного позже.";
+  }
+  return error?.message || "Ошибка авторизации. Проверьте введенные данные.";
+}
+
 // Auth Helpers
 export async function signInWithGoogle() {
   try {
     const result = await signInWithPopup(auth, googleProvider);
     return result.user;
   } catch (error) {
-    console.error("Google Sign-In Error:", error);
+    console.warn("Google Sign-In Notice:", error);
     throw error;
   }
 }
 
 export async function signInWithEmail(email: string, pass: string) {
+  const cleanEmail = (email || "").trim().toLowerCase();
+  if (!isValidEmailFormat(cleanEmail)) {
+    const customErr: any = new Error("Некорректный формат Email (например, name@mail.ru)");
+    customErr.code = "auth/invalid-email";
+    throw customErr;
+  }
   try {
-    const result = await signInWithEmailAndPassword(auth, email.trim(), pass);
+    const result = await signInWithEmailAndPassword(auth, cleanEmail, pass);
     return result.user;
   } catch (error) {
-    console.error("Email Sign-In Error:", error);
+    console.warn("Email Sign-In Notice:", error);
     throw error;
   }
 }
 
 export async function signUpWithEmail(email: string, pass: string, displayName?: string) {
+  const cleanEmail = (email || "").trim().toLowerCase();
+  if (!isValidEmailFormat(cleanEmail)) {
+    const customErr: any = new Error("Некорректный формат Email (например, name@mail.ru)");
+    customErr.code = "auth/invalid-email";
+    throw customErr;
+  }
   try {
-    const result = await createUserWithEmailAndPassword(auth, email.trim(), pass);
+    const result = await createUserWithEmailAndPassword(auth, cleanEmail, pass);
     if (displayName && result.user) {
       await fbUpdateProfile(result.user, { displayName });
     }
     return result.user;
   } catch (error) {
-    console.error("Email Sign-Up Error:", error);
+    console.warn("Email Sign-Up Notice:", error);
     throw error;
   }
 }
 
 export async function resetPassword(email: string) {
+  const cleanEmail = (email || "").trim().toLowerCase();
+  if (!isValidEmailFormat(cleanEmail)) {
+    const customErr: any = new Error("Некорректный формат Email (например, name@mail.ru)");
+    customErr.code = "auth/invalid-email";
+    throw customErr;
+  }
   try {
-    await sendPasswordResetEmail(auth, email.trim());
+    await sendPasswordResetEmail(auth, cleanEmail);
   } catch (error) {
-    console.error("Password Reset Error:", error);
+    console.warn("Password Reset Notice:", error);
     throw error;
   }
+}
+
+export async function sendVerificationEmail(user?: FirebaseUser | null) {
+  const targetUser = user || auth.currentUser;
+  if (!targetUser) {
+    throw new Error("Пользователь не авторизован");
+  }
+  try {
+    await fbSendEmailVerification(targetUser);
+  } catch (error) {
+    console.warn("Send Email Verification Notice:", error);
+    throw error;
+  }
+}
+
+export async function reloadCurrentUser(): Promise<FirebaseUser | null> {
+  if (!auth.currentUser) return null;
+  await auth.currentUser.reload();
+  return auth.currentUser;
 }
 
 export async function signOutUser() {
   try {
     await fbSignOut(auth);
   } catch (error) {
-    console.error("Sign-Out Error:", error);
+    console.warn("Sign-Out Notice:", error);
     throw error;
   }
 }

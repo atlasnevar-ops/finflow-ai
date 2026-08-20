@@ -17,8 +17,8 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
     { id: "dashboard" as NavTab, label: "Дашборд", icon: LayoutDashboard },
     { id: "transactions" as NavTab, label: "История", icon: ArrowLeftRight },
     { id: "fab" as const, label: "", icon: Plus, isFab: true },
+    { id: "budgets" as NavTab, label: "Бюджеты", icon: PieChart },
     { id: "advisor" as NavTab, label: "AI Советник", icon: Bot, isAi: true },
-    { id: "settings" as NavTab, label: "Настройки", icon: Settings },
   ];
 
   return (

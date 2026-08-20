@@ -1,5 +1,19 @@
 import React, { useState, useEffect, useRef } from "react";
-import { Mic, MicOff, Sparkles, CheckCircle2, Loader2, RefreshCw, Volume2, Plus, Tag, Check, Send } from "lucide-react";
+import {
+  Mic,
+  MicOff,
+  Sparkles,
+  CheckCircle2,
+  Loader2,
+  RefreshCw,
+  Volume2,
+  Plus,
+  Tag,
+  Check,
+  Send,
+  AlertCircle,
+  Edit3,
+} from "lucide-react";
 import { Transaction, TransactionType, Category } from "../../types";
 import { formatMoney } from "../../lib/currencies";
 import { loadCategories, saveCategories } from "../../lib/categories";
@@ -27,6 +41,7 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
   const [isSpeechSupported, setIsSpeechSupported] = useState(true);
 
   const [parsedResult, setParsedResult] = useState<{
+    isValid?: boolean;
     type: TransactionType;
     amount: number;
     category: string;
@@ -34,7 +49,10 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
     description: string;
     date: string;
     confidence?: number;
+    errorReason?: string;
   } | null>(null);
+
+  const [manualAmountInput, setManualAmountInput] = useState("");
 
   const recognitionRef = useRef<any>(null);
   const autoParseTimeoutRef = useRef<any>(null);
@@ -68,7 +86,6 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
 
       recognition.onstart = () => {
         setIsListening(true);
-        // Safety timeout to prevent hanging forever
         if (safetyTimeoutRef.current) clearTimeout(safetyTimeoutRef.current);
         safetyTimeoutRef.current = setTimeout(() => {
           try {
@@ -86,7 +103,6 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
           setTranscript(text);
           setInputText(text);
 
-          // Auto-trigger parse when user finishes sentence
           if (autoParseTimeoutRef.current) clearTimeout(autoParseTimeoutRef.current);
           autoParseTimeoutRef.current = setTimeout(() => {
             handleParseText(text);
@@ -147,7 +163,6 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
     setCreatedNewCategoryNotice(false);
 
     try {
-      // 1. Try server endpoint first
       let parsedData: any = null;
       try {
         const res = await fetch("/api/ai/parse-transaction", {
@@ -159,11 +174,10 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
           parsedData = await res.json();
         }
       } catch {
-        // Fallback silently if offline or serverless without backend
+        // Fallback silently if offline
       }
 
-      // 2. Client-side NLP fallback if server unavailable
-      if (!parsedData || !parsedData.amount) {
+      if (!parsedData) {
         parsedData = parseTransactionFromText(cleanText, currency);
       }
 
@@ -179,20 +193,30 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
         setIsNewCategoryProposed(true);
       }
 
+      const numAmount = Number(parsedData.amount) || 0;
+
       setParsedResult({
+        isValid: parsedData.isValid !== false && numAmount > 0,
         type: parsedData.type || "expense",
-        amount: Number(parsedData.amount) || 500,
+        amount: numAmount,
         category: parsedCat,
         subcategory: parsedData.subcategory || undefined,
         description: parsedData.description || cleanText,
         date: parsedData.date || new Date().toISOString().split("T")[0],
-        confidence: parsedData.confidence || 0.95,
+        confidence: parsedData.confidence || (numAmount > 0 ? 0.95 : 0.3),
+        errorReason: parsedData.errorReason,
       });
+
+      if (numAmount > 0) {
+        setManualAmountInput(String(numAmount));
+      } else {
+        setManualAmountInput("");
+      }
     } catch (e) {
       console.error("AI Parse failed:", e);
-      // Ensure user always gets a valid parsed result
       const fallback = parseTransactionFromText(cleanText, currency);
       setParsedResult(fallback);
+      setManualAmountInput(fallback.amount > 0 ? String(fallback.amount) : "");
     } finally {
       setIsParsing(false);
     }
@@ -234,6 +258,18 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
     }
   };
 
+  const handleApplyManualAmount = (e: React.FormEvent) => {
+    e.preventDefault();
+    const num = parseFloat(manualAmountInput.replace(/\s+/g, "").replace(",", "."));
+    if (!isNaN(num) && num > 0 && parsedResult) {
+      setParsedResult({
+        ...parsedResult,
+        amount: num,
+        isValid: true,
+      });
+    }
+  };
+
   const handleConfirm = () => {
     if (!parsedResult || parsedResult.amount <= 0) return;
 
@@ -261,11 +297,10 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
   };
 
   return (
-    <div className="space-y-6 py-2">
-      {/* Voice Mic Pulsing Center */}
-      <div className="flex flex-col items-center justify-center py-3">
+    <div className="space-y-6">
+      {/* Microphone Central Hub */}
+      <div className="flex flex-col items-center justify-center pt-2 pb-4">
         <div className="relative flex items-center justify-center">
-          {/* Animated pulse rings */}
           {isListening && (
             <>
               <div className="absolute w-36 h-36 rounded-full bg-[#00F2FE]/20 animate-ping pointer-events-none" />
@@ -316,7 +351,7 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
 
         <p className="text-xs text-slate-500 dark:text-white/50 text-center mt-2 font-medium">
           {isListening
-            ? "Скажите, например: «Кофе и завтрак 450 рублей»"
+            ? "Скажите, например: «Запиши зарплату 50 000 рублей» или «Такси 850 руб»"
             : "Нажмите на микрофон или введите фразу текстом ниже:"}
         </p>
       </div>
@@ -325,13 +360,15 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
       <form onSubmit={handleManualSubmit} className="space-y-2">
         <div className="relative flex items-center">
           <input
+            id="voice-manual-text-input"
             type="text"
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
-            placeholder="Например: Заправил бензин на 2500 руб"
-            className="w-full pl-4 pr-24 py-3.5 rounded-2xl bg-slate-100 dark:bg-white/[0.05] border border-slate-200 dark:border-white/10 text-slate-900 dark:text-white text-sm focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500"
+            placeholder="Например: Запиши в доходы зарплату 50000 рублей"
+            className="w-full pl-4 pr-28 py-3.5 rounded-2xl bg-slate-100 dark:bg-white/[0.05] border border-slate-200 dark:border-white/10 text-slate-900 dark:text-white text-sm focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 font-medium placeholder:text-slate-400"
           />
           <button
+            id="voice-submit-parse-btn"
             type="submit"
             disabled={!inputText.trim() || isParsing}
             className="absolute right-2 px-3 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-500 text-white text-xs font-bold shadow-md hover:opacity-90 disabled:opacity-40 transition flex items-center gap-1.5 cursor-pointer"
@@ -369,8 +406,39 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
         </div>
       </div>
 
-      {/* Parsed Result Preview Card */}
-      {parsedResult && (
+      {/* State 1: Amount Missing or Invalid Warning */}
+      {parsedResult && (!parsedResult.isValid || parsedResult.amount <= 0) && (
+        <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-900 dark:text-amber-200 space-y-3">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle size={18} className="text-amber-500 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="text-xs font-bold">Сумма не обнаружена в фразе</p>
+              <p className="text-xs text-slate-600 dark:text-white/70">
+                AI распознал категорию как «<strong>{parsedResult.category}</strong>», но не нашел точную сумму. Укажите сумму вручную ниже:
+              </p>
+            </div>
+          </div>
+          <form onSubmit={handleApplyManualAmount} className="flex gap-2">
+            <input
+              type="number"
+              value={manualAmountInput}
+              onChange={(e) => setManualAmountInput(e.target.value)}
+              placeholder="Введите сумму (например 50000)"
+              className="flex-1 px-3 py-2 rounded-xl bg-white dark:bg-black/40 border border-amber-500/30 text-sm font-mono text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+            />
+            <button
+              type="submit"
+              disabled={!manualAmountInput || Number(manualAmountInput) <= 0}
+              className="px-4 py-2 rounded-xl bg-amber-500 text-black font-bold text-xs hover:bg-amber-400 disabled:opacity-40 transition cursor-pointer"
+            >
+              Применить
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* State 2: Parsed Result Preview Card with Valid Amount */}
+      {parsedResult && parsedResult.isValid && parsedResult.amount > 0 && (
         <div className="p-5 rounded-2xl glass-card border border-cyan-500/40 dark:border-[#00F2FE]/30 shadow-[0_0_30px_rgba(0,242,254,0.15)] space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -414,20 +482,35 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
           <div className="grid grid-cols-2 gap-3 text-xs">
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/5">
               <span className="text-slate-400 dark:text-white/40 block mb-1">Сумма:</span>
-              <span className="text-base font-bold font-mono text-slate-900 dark:text-white">
-                {formatMoney(parsedResult.amount, currency, false)}
-              </span>
+              <div className="flex items-center gap-1">
+                <input
+                  type="number"
+                  value={parsedResult.amount}
+                  onChange={(e) => {
+                    const val = parseFloat(e.target.value) || 0;
+                    setParsedResult((prev) => (prev ? { ...prev, amount: val } : null));
+                  }}
+                  className="w-full bg-transparent text-base font-bold font-mono text-slate-900 dark:text-white focus:outline-none"
+                />
+                <span className="text-xs text-slate-500 dark:text-white/50 font-bold">{currency}</span>
+              </div>
             </div>
 
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/5">
               <span className="text-slate-400 dark:text-white/40 block mb-1">Тип операции:</span>
-              <span
-                className={`font-bold uppercase ${
+              <select
+                value={parsedResult.type}
+                onChange={(e) => {
+                  const newType = e.target.value as TransactionType;
+                  setParsedResult((prev) => (prev ? { ...prev, type: newType } : null));
+                }}
+                className={`font-bold uppercase bg-transparent focus:outline-none cursor-pointer ${
                   parsedResult.type === "expense" ? "text-[#FF4B72]" : "text-[#10B981]"
                 }`}
               >
-                {parsedResult.type === "expense" ? "Расход" : "Доход"}
-              </span>
+                <option value="expense" className="bg-slate-900 text-[#FF4B72]">Расход</option>
+                <option value="income" className="bg-slate-900 text-[#10B981]">Доход</option>
+              </select>
             </div>
 
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/5">
@@ -514,6 +597,7 @@ export const VoiceAddTab: React.FC<VoiceAddTabProps> = ({
           <div className="p-3 rounded-xl bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/5">
             <span className="text-[11px] text-slate-400 dark:text-white/40 block mb-0.5">Описание:</span>
             <input
+              id="voice-parsed-description"
               type="text"
               value={parsedResult.description}
               onChange={(e) =>
