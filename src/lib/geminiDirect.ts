@@ -20,7 +20,7 @@ export async function testGeminiApiKey(key: string): Promise<{ success: boolean;
   try {
     const ai = new GoogleGenAI({ apiKey: key.trim() });
     const response = await ai.models.generateContent({
-      model: "gemini-3.1-flash-lite",
+      model: "gemini-3.7-flash",
       contents: "Ответь одним словом 'OK'",
     });
     if (response && response.text) {
@@ -47,9 +47,9 @@ export async function* streamGeminiDirect(
   }
 
   const models = [
-    "gemini-3.1-flash-lite",
-    "gemini-flash-latest",
     "gemini-3.7-flash",
+    "gemini-flash-latest",
+    "gemini-3.1-flash-lite",
   ];
   let lastError: any = null;
 
@@ -133,7 +133,7 @@ export async function parseTransactionDirect(
     required: ["isValid", "type", "amount", "category", "description", "date"],
   };
 
-  const models = ["gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-3.7-flash"];
+  const models = ["gemini-3.7-flash", "gemini-flash-latest", "gemini-3.1-flash-lite"];
   for (const model of models) {
     try {
       const response = await ai.models.generateContent({

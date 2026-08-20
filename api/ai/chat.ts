@@ -80,9 +80,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     const modelsToTry = [
-      "gemini-3.1-flash-lite",
-      "gemini-flash-latest",
       "gemini-3.7-flash",
+      "gemini-flash-latest",
+      "gemini-3.1-flash-lite",
     ];
 
     const formattedContents: any[] = [];

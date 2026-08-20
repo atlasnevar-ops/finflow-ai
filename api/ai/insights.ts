@@ -122,7 +122,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       required: ["insights"],
     };
 
-    const models = ["gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-3.7-flash"];
+    const models = ["gemini-3.7-flash", "gemini-flash-latest", "gemini-3.1-flash-lite"];
     let resultText = "";
 
     for (const model of models) {

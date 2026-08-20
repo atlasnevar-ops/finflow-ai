@@ -269,9 +269,9 @@ function generateDynamicInsights(summary: any, transactions: any[] = [], currenc
 // Helper to call Gemini with valid model fallbacks & retry
 async function generateGeminiContent(ai: GoogleGenAI, prompt: string, schema?: any) {
   const modelsToTry = [
-    "gemini-3.1-flash-lite",
-    "gemini-flash-latest",
     "gemini-3.7-flash",
+    "gemini-flash-latest",
+    "gemini-3.1-flash-lite",
   ];
   let lastError: any = null;
 
@@ -524,9 +524,9 @@ app.post("/api/ai/chat", async (req, res) => {
     }
 
     const modelsToTry = [
-      "gemini-3.1-flash-lite",
-      "gemini-flash-latest",
       "gemini-3.7-flash",
+      "gemini-flash-latest",
+      "gemini-3.1-flash-lite",
     ];
     let streamedSuccessfully = false;
 
